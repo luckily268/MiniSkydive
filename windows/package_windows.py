@@ -55,7 +55,8 @@ def build(uv: Path, models: Path) -> None:
         for name in ("pyproject.toml", "config.toml", "LICENSE", "README.md", "docs/windows.zh-CN.md",
                      "windows/launch_windows.py", "windows/start_windows.bat", "windows/miniskydive_win.py",
                      "windows/preview.bat", "windows/companion.py", "windows/light_art.py", "windows/layered.py",
-                     "windows/voice_wave.py", "windows/install_windows.bat"):
+                     "windows/voice_wave.py", "windows/voiceprint_setup.py", "windows/install_windows.bat",
+                     "src/skydive_agent/audio/voiceprint.py"):
             copy(ROOT / name, pkg / name)
         for required in ("src/skydive_agent/windows_updates.py", "src/skydive_agent/windows_skills.py",
                          "src/skydive_agent/api/security.py", "plugin/windows-skills/reader/ocr.ps1",

@@ -210,6 +210,7 @@ class Companion:
         settings=None,
         microphone=None,
         mute=None,
+        voice_profile=None,
         live=False,
         preview=False,
         initial=None,
@@ -226,6 +227,8 @@ class Companion:
         self.root, self.send, self.stop, self.close = root, send, stop, close
         self.settings, self.microphone, self.live = settings, microphone, live
         self.mute = mute
+        self.voice_profile = voice_profile
+        self.voice_setup = None
         self.standby = False
         self.restart, self.mirror = restart, mirror
         self.version, self.update_callback = version, check_updates
@@ -429,6 +432,8 @@ class Companion:
             self.root.lift()
 
     def layout(self, tab=""):
+        if self.voice_setup:
+            self.voice_setup.close()
         if self.tab == "设置" and tab != self.tab:
             self.vars["token"].set("")
             self.vars["asr_api_key"].set("")
@@ -515,7 +520,9 @@ class Companion:
         self.drag_from = None
 
     def escape(self, _event=None):
-        if self.chat.active:
+        if self.voice_setup:
+            self.voice_setup.back()
+        elif self.chat.active:
             self.stop()
         else:
             self.layout()
@@ -749,7 +756,10 @@ class Companion:
             if self.preview
             else ("未连接" if not self.ready else ("麦克风已开" if self.live else "麦克风已关"))
         )
-        if self.ready and self.mute and (self.standby or self.live):
+        if self.voice_setup:
+            status = "正在录音" if self.voice_setup.started is not None else "语音指令已暂停"
+            self.text(304, 27, status, AQUA, 12, False, "e")
+        elif self.ready and self.mute and (self.standby or self.live):
             self.text(227, 27, "唤醒待机" if self.standby else "对话中", AQUA, 12, False, "e")
             self.button(235, 12, 76, 30, "关麦", self.mute, RED)
         else:
@@ -763,7 +773,7 @@ class Companion:
                 self.box(x + 6, 89, 32, 3, AQUA, 1)
         if busy and self.tab != "对话":
             self.button(286, 56, 66, 29, "停止", self.stop, RED, "#402836")
-        elif self.update_callback and not self.preview:
+        elif self.update_callback and not self.preview and not self.voice_setup:
             self.button(244, 56, 108, 29, "发现新版本" if self.new_version else "检查更新",
                         self.show_updates, AQUA if self.new_version else LILAC)
         if self.tab == "设置":
@@ -966,7 +976,19 @@ class Companion:
             self.button(299, 353, 51, 28, "下页", lambda: move(1))
         self.text(19, 399, self.tip or "按触发词调用，开关即时生效", MUTED, 12, limit=324)
 
+    def open_voice_setup(self):
+        if __package__:
+            from .voiceprint_setup import VoiceSetup
+        else:
+            from voiceprint_setup import VoiceSetup
+        self.voice_setup = VoiceSetup(self, self.voice_profile)
+        self.mute()
+        self.draw()
+
     def draw_settings(self):
+        if self.voice_setup:
+            self.voice_setup.draw()
+            return
         if self.preview:
             self.options(105, "page", [(n, n) for n in ("模型", "语音与控制", "画面", "通用")])
         else:
@@ -1012,6 +1034,10 @@ class Companion:
             self.text(20, 318, "降低分辨率或画质可减少传输量。", MUTED, 13)
         elif self.page == "语音与控制":
             self.text(20, 160, "语音识别", MUTED, 12)
+            if self.voice_profile:
+                bound = self.voice_profile.path.exists()
+                self.button(173, 141, 177, 31, "只听我的声音 · 已启用" if bound else "只听我的声音 · 绑定",
+                            self.open_voice_setup, AQUA if bound else LILAC)
             self.options(175, "asr_mode", [("local", "本地识别"), ("http", "远程接口")])
             if self.vars["asr_mode"].get() == "http":
                 field(

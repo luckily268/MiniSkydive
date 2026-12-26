@@ -23,6 +23,11 @@ class SkillError(Exception):
     """A message safe to display without forwarding tool output or tracebacks."""
 
 
+@dataclass(frozen=True)
+class ControlApproval:
+    target: str
+
+
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: Literal[1]
@@ -130,10 +135,14 @@ def _digest(folder: Path) -> str:
     if folder == bundled() / "playwright":
         for module in ("browser.py", "delivery.py"):
             h.update((Path(__file__).parent / "agent" / module).read_bytes())
-    if folder.parent == bundled() and folder.name in {"ocr", "annotate", "reader", "hands", "clipboard", "multiclick", "browser_view", "workbook_check"}:
+    if folder.parent == bundled() and folder.name in {"ocr", "annotate", "reader", "hands", "clipboard", "multiclick", "browser_view", "workbook_check", "uia"}:
         # These thin entry scripts also run code from the application's Python package.
         module = "vision" if folder.name in {"ocr", "annotate", "reader"} else folder.name
-        for name in ("__init__", module):
+        modules = ["__init__", module]
+        if folder.name in {"annotate", "uia"}:
+            h.update((Path(__file__).parent / "actions/tab_target.py").read_bytes())
+            modules.append("uia_region")
+        for name in modules:
             path = Path(__file__).parent / "desktop_skills" / f"{name}.py"
             h.update(path.read_bytes())
         if module == "browser_view":
@@ -190,6 +199,12 @@ def match(text: str, *, partial=False):
     length, folder, spec, query = matches[0]
     if any(m[0] == length and m[1] != folder for m in matches[1:]):
         return "多个技能使用相同的触发词，请在设置中只启用一个。"
+    if folder == bundled() / "uia" and not text.startswith("/uia"):
+        query = (text[:2] + " " + query).strip()
+    if folder == bundled() / "annotate" and text.startswith("标注控件"):
+        if not query:
+            return "请指定控件名称，例如「标注控件保存」。"
+        query = "控件 " + query
     if folder == bundled() / "hands" and text.startswith("关闭手势"):
         query = "停止"
     return Skill(folder, spec, state[str(folder)], True), query
@@ -245,10 +260,22 @@ async def _check_approval(skill: Skill):
         raise SkillError("技能文件已更改或停用，请在设置中重新确认。")
 
 
+async def probe_control(skill, query):
+    if skill.folder != bundled() / "uia":
+        raise SkillError("未知控件工具")
+    await _check_approval(skill)
+    async with asyncio.timeout(skill.manifest.timeout):
+        result = await _exchange(skill, {"query": query})
+    return result["structuredContent"]
+
+
 async def call_tool(skill: Skill, arguments: dict, *, confirmed=False):
     if skill.folder == bundled() / "playwright":
         raise SkillError("请使用任务规划调用独立浏览器。")
     await _check_approval(skill)
+    if (skill.folder == bundled() / "uia" and arguments.get("query") != "查看"
+            and not isinstance(confirmed, ControlApproval)):
+        raise SkillError("控件操作需要单独确认目标，请使用支持任务授权的客户端。")
     if (skill.manifest.tool == "managed_dispatch" or capability(skill) != "act") and not confirmed:
         raise SkillError("本次调用需要单独授权。")
     return await _exchange(skill, arguments, confirmed=confirmed)
@@ -272,6 +299,8 @@ async def _exchange(skill, arguments, *, confirmed=False):
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         "SYSTEMROOT", "WINDIR", "PATH", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "SYSTEMDRIVE",
     }}
+    if isinstance(confirmed, ControlApproval) and skill.folder == bundled() / "uia":
+        env["MINISKYDIVE_UIA_TARGET"] = confirmed.target
     if confirmed and skill.folder == bundled() / "hands":
         env["MINISKYDIVE_CAMERA_APPROVED"] = "1"
     if skill.folder == bundled() / "reader":
@@ -317,6 +346,10 @@ async def _exchange(skill, arguments, *, confirmed=False):
                 raise SkillError(str(result["content"][0].get("text", "技能执行失败。"))[:160])
             raise SkillError("技能执行失败，请检查依赖和输入内容。")
         return result
+    except asyncio.CancelledError:
+        if isinstance(confirmed, ControlApproval) and proc.returncode is None:
+            proc.kill()  # An interrupted scan must not later issue the pending action.
+        raise
     finally:
         proc.stdin.close()
         try:
@@ -396,9 +429,13 @@ async def run_skill(match_result, llm, *, confirmed=False):
         raise SkillError(match_result)
     skill, query = match_result
     spec = skill.manifest
-    async with asyncio.timeout(spec.timeout):
+    control = skill.folder == bundled() / "annotate" and query.startswith("控件 ")
+    async with asyncio.timeout(min(6, spec.timeout) if control else spec.timeout):
         values = {"$input": query}
-        if spec.screen:
+        if control:
+            # Keep the existing MCP schema without capturing or sending any pixels.
+            values["$screen"] = ""
+        elif spec.screen:
             await _check_approval(skill)
             from .actions.windows_executor import capture_windows_screen
             frame = await asyncio.to_thread(capture_windows_screen, max_edge=spec.max_edge,

@@ -380,12 +380,24 @@
    }
  }
  bridge.addEventListener('message',({data})=>{
+   if(data.fold)return post('fold',message.value)
+   if(data.park){
+     if(pop.open)pop.close()
+     $('#detail').replaceChildren()
+     pop.replaceChildren()
+     files=[]
+     reading=false
+     showFiles()
+     extra.value=pending=''
+     first=true
+     return
+   }
+   if(first&&data.state)message.value=data.draft||''
    if(data.files||typeof data.reading==='boolean'){
      if(data.files)files=data.files
      if(typeof data.reading==='boolean')reading=data.reading
      showFiles()
    }
-   if(first&&data.draft)message.value=data.draft
    if(data.state)update(data.state,data.route)
    if(data.history)history(data.history)
    if(data.message)notify(data.message)

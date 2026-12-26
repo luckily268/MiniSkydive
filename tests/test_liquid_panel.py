@@ -30,6 +30,27 @@ def test_confirmation_bound_to_displayed_request():
     view.reply_permission.assert_called_once_with(True)
 
 
+def test_reopen_discards_late_attachment():
+    import queue
+
+    panel = object.__new__(liquid_panel.LiquidPanel)
+    panel.view = SimpleNamespace(liquid=panel, root=Mock())
+    panel.inbox, panel.outbox = queue.SimpleQueue(), queue.SimpleQueue()
+    panel.process, panel.send = Mock(), Mock()
+    panel.process.poll.return_value = None
+    panel.generation = panel.attachment_epoch = 0
+    panel.files = [{"name": "previous.txt"}]
+    panel.reading_files = True
+    panel.closed = panel.dirty = False
+    panel.park()
+    assert not panel.files and not panel.reading_files
+    panel.ready = panel.loaded = True
+    panel.inbox.put(("attachments", [{"name": "late.txt"}], "", 0))
+    panel.tick()
+    assert not panel.files
+    panel.send.assert_not_called()
+
+
 @pytest.fixture(scope="module")
 def tk_host():
     # Reuse one Tcl interpreter across panel tests, with a separate window for each.
@@ -146,6 +167,9 @@ def test_webview2_roundtrip(tmp_path, monkeypatch, tk_host):
           phase++
           $('#msg').value='draft'
           $('#fold').click()
+        }else if(phase===2 && data.route){
+          phase++
+          if($('#msg').value==='draft' && !$('#detail input'))setTimeout(()=>$('#fold').click(),400)
         }
       })
     })()
@@ -157,18 +181,37 @@ def test_webview2_roundtrip(tmp_path, monkeypatch, tk_host):
         v = demo.view
         v.chat.sound = False
         root.update()
-        v.canvas.event_generate("<Button-3>", x=v.p(28), y=v.p(28))
-        host = v.liquid
-        assert host
-        deadline=time.monotonic()+18
-        while not host.closed and time.monotonic()<deadline:
+        deadline = time.monotonic() + 12
+        while not (v.cached_panel and v.cached_panel.loaded) and time.monotonic() < deadline:
             root.update()
             time.sleep(.01)
-        assert host.ready and host.closed
+        cached = v.cached_panel
+        assert cached and not v.liquid and not v.tab
+        v.canvas.event_generate("<Button-3>", x=v.p(28), y=v.p(28))
+        host = v.liquid
+        assert host is cached
+        deadline=time.monotonic()+18
+        while v.liquid and time.monotonic()<deadline:
+            root.update()
+            time.sleep(.01)
+        assert host.loaded and not host.closed and v.cached_panel is host
         assert not v.tab and v.web_draft=="draft"
         assert v.reasoning_mode=="deep" and v.vars["model"].get()=="demo-custom"
         assert v.chat.turns[-1].prompt=="框选翻译第一段"
         assert v.chat.turns[-1].result=="已完成"
+        start = time.monotonic()
+        v.open_panel()
+        while not host.ready and time.monotonic()-start < 4:
+            root.update()
+            time.sleep(.005)
+        assert host.ready and v.liquid is host
+        print("Warm reopen (ms)", round((time.monotonic()-start)*1000))
+        deadline = time.monotonic() + 3
+        while v.liquid and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.005)
+        assert v.cached_panel is host and v.web_draft == "draft"
+        host.close()
         assert host.process.wait(5)==0
     finally:
         root.destroy()
@@ -229,14 +272,16 @@ def test_webview2_voiceprint(tmp_path, monkeypatch, tk_host):
         host = v.liquid
         assert host
         deadline = time.monotonic() + 18
-        while not host.closed and time.monotonic() < deadline:
+        while v.liquid and time.monotonic() < deadline:
             root.update()
             time.sleep(.01)
-        assert host.ready and host.closed and not v.tab and not v.voice_setup
+        assert host.loaded and not host.closed and v.cached_panel is host
+        assert not v.tab and not v.voice_setup
         assert calls == [False, False, False, True]
         assert not profile.path.exists()
         v.mute.assert_called_once()
         v.send.assert_not_called()
+        host.close()
         assert host.process.wait(5) == 0
     finally:
         root.destroy()

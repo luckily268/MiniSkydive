@@ -309,7 +309,7 @@ class Companion:
         self.side = "left"
         self.preview = preview
         self.web_panel = web_panel and sys.platform == "win32"
-        self.liquid = None
+        self.liquid = self.cached_panel = None
         self.ready = preview
         self.chat = Conversation()
         self.chat.sound = (initial or {}).get("completion_sound", True)
@@ -425,11 +425,26 @@ class Companion:
         else:
             from pet_bubbles import Bubbles
         self.bubbles = Bubbles(root, self.scale)
-        root.after(100, self._orb_subtitles)
+        self.subtitle_timer = root.after(100, self._orb_subtitles)
         root.bind("<Destroy>", self._close_native, add="+")
         preferred = (initial or {}).get("appearance")
         if isinstance(preferred, str) and preferred in PET_MODELS:
             self.switch_appearance(preferred, remember=False)
+
+        if self.web_panel and not self.classic:
+            self.preload_timer = root.after(800, self._preload_panel)
+
+    def _preload_panel(self):
+        if self.web_panel and not self.classic and not self.liquid and not self.cached_panel:
+            try:
+                if __package__:
+                    from .liquid_panel import LiquidPanel
+                else:
+                    from liquid_panel import LiquidPanel
+                self.cached_panel = LiquidPanel(self)
+            except (ImportError, OSError) as exc:
+                print("[Liquid] Native fallback:", type(exc).__name__)
+                self.web_panel = False
 
     def switch_appearance(self, key, remember=True, reload=False):
         if self.saving or (key == self.appearance and not reload) or (key != "orb" and key not in PET_MODELS):
@@ -534,12 +549,15 @@ class Companion:
             self.canvas.addtag_withtag("usage", item)
 
     def _close_native(self, event):
-        if event.widget is self.root and self.voice_setup:
-            self.voice_setup.close()
-        if event.widget is self.root and self.liquid:
-            self.liquid.close()
-        if event.widget is self.root and self.native:
-            self.native.close()
+        if event.widget is not self.root:
+            return
+        for timer in (getattr(self, "preload_timer", None), self.subtitle_timer,
+                      self.orb_timer, self.nav_timer, self.pet_timer):
+            if timer:
+                self.root.after_cancel(timer)
+        for host in (self.voice_setup, self.liquid, self.cached_panel, self.native):
+            if host:
+                host.close()
 
     def _orb_subtitles(self):
         if not self.native and not self.preview and (self.bubbles.items or self.bubbles.last):
@@ -554,7 +572,7 @@ class Companion:
                 self.bubbles.tick((x, y, x+w, y+h), time.monotonic())
             else:
                 self.bubbles.hide()
-        self.root.after(60 if self.bubbles.items else 200, self._orb_subtitles)
+        self.subtitle_timer = self.root.after(60 if self.bubbles.items else 200, self._orb_subtitles)
 
     def _native_tick(self):
         self.pet_timer = None
@@ -748,23 +766,18 @@ class Companion:
         self.selected = None
         if tab and self.web_panel and not self.classic:
             if self.liquid is None:
-                try:
-                    if __package__:
-                        from .liquid_panel import LiquidPanel
-                    else:
-                        from liquid_panel import LiquidPanel
-                    self.liquid = LiquidPanel(self)
-                except (ImportError, OSError) as exc:
-                    print("[Liquid] Native fallback:", type(exc).__name__)
-                    self.web_panel = False
+                self._preload_panel()
+                self.liquid, self.cached_panel = self.cached_panel, None
+                if self.liquid:
+                    self.liquid.open(self.anchor)
             if self.liquid:
                 self.liquid.route = [tab, self.page if tab == "设置" else ""]
                 self.root.withdraw()
                 self.draw()
                 return
         if self.liquid:
-            self.liquid.close()
-            self.liquid = None
+            self.liquid.park()
+            self.cached_panel, self.liquid = self.liquid, None
             if tab or not (self.live or self.wave.moving or (self.native and self.native.ready)):
                 self.root.deiconify()
         if sys.platform == "win32":
@@ -1627,7 +1640,8 @@ class Companion:
                 "multiclick": "在主屏标记 2–8 个位置。确认后向对应窗口发送点击，操作可能无法撤销。\n",
                 "clipboard": "读取本机剪贴板。确认后写回纯文本，原有格式会丢失。\n",
                 "ocr": "在本机识别主屏或选区，也将替换英文段落翻译的 Windows OCR。\n",
-                "annotate": "在主屏拖动框选、指定百分比或用本地 OCR 查找文字。\n",
+                "annotate": "在主屏拖动框选、指定百分比、用本地 OCR 查找文字或按控件名称标注。\n",
+                "uia": "规划任务时可读取前台控件名称并提供给当前模型。每次点击、替换输入内容前需单独授权。\n",
             }.get(key, "")
             extra += "复杂任务可以自动选择已启用的技能，并把执行结果交给当前模型。第三方调用需逐次授权。\n"
             if download:
@@ -1714,7 +1728,7 @@ class Companion:
             mode = "截图 + 模型" if spec.output == "translate" and spec.screen else (
                 "含截图" if spec.screen else "文本")
             if item.folder.parent == bundled():
-                mode = {"hands": "摄像头", "clipboard": "剪贴板", "multiclick": "窗口点击"}.get(item.folder.name, mode)
+                mode = {"hands": "摄像头", "clipboard": "剪贴板", "multiclick": "窗口点击", "uia": "原生控件"}.get(item.folder.name, mode)
             self.text(29, y + 35, f"{spec.prefixes[0]}  ·  {mode}", MUTED, 12, limit=223)
             self.button(264, y + 11, 77, 29, "停用" if item.enabled else "启用",
                         lambda s=item: self.toggle_skill(s), BG, LILAC if item.enabled else AQUA)

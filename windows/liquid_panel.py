@@ -51,12 +51,13 @@ def snapshot(v):
 class LiquidPanel:
     def __init__(self, view):
         self.view = view
+        self.attachment_epoch = 0
         self.files = []
         self.reading_files = False
         self.inbox = queue.SimpleQueue()
         self.outbox = queue.SimpleQueue()
         self.started = time.monotonic()
-        self.ready = self.closed = False
+        self.loaded = self.ready = self.closed = False
         self.last = self.permission = None
         self.generation = 0
         self.route = None
@@ -67,7 +68,25 @@ class LiquidPanel:
             env={k:v for k,v in os.environ.items() if k.upper() in ENV})
         threading.Thread(target=self.read, daemon=True).start()
         threading.Thread(target=self.write, daemon=True).start()
-        view.root.after(20, self.tick)
+        self.timer = view.root.after(20, self.tick)
+
+    def open(self, anchor):
+        self.started = time.monotonic()
+        self.dirty = True
+        self.view.root.after_cancel(self.timer)
+        self.timer = self.view.root.after_idle(self.tick)
+        x, y = map(int, anchor)
+        self.outbox.put(f"open {x} {y}\n".encode())
+
+    def park(self):
+        self.outbox.put(b"hide\n")
+        # Ignore any parse result from a previous opening, even after a rapid reopen.
+        self.attachment_epoch += 1
+        self.files = []
+        self.reading_files = False
+        self.ready = False
+        self.last = self.permission = self.route = None
+        self.generation += 1
 
     def read(self):
         try:
@@ -93,6 +112,7 @@ class LiquidPanel:
         if self.closed:
             return
         self.closed = True
+        self.view.root.after_cancel(self.timer)
         self.outbox.put(None)
         def reap():
             try:
@@ -111,7 +131,13 @@ class LiquidPanel:
         try:
             while not self.inbox.empty():
                 msg = self.inbox.get()
-                if isinstance(msg, tuple) and msg[0] == "attachments":
+                if msg == "loaded":
+                    self.loaded = True
+                elif v.liquid is not self:
+                    continue
+                elif isinstance(msg, tuple) and msg[0] == "attachments":
+                    if msg[3] != self.attachment_epoch:
+                        continue
                     self.reading_files = False
                     self.files = msg[1]
                     self.send(files=[f["name"] for f in self.files], reading=False, message=msg[2])
@@ -122,10 +148,11 @@ class LiquidPanel:
                     self.dirty = True
                 if self.closed:
                     return
-            if self.process.poll() is not None or (not self.ready and time.monotonic()-self.started > 10):
+            active = v.liquid is self
+            if self.process.poll() is not None or ((not self.loaded or (active and not self.ready)) and time.monotonic()-self.started > 10):
                 self.fallback()
                 return
-            if self.dirty:
+            if active and self.dirty:
                 data = snapshot(v)
                 permission = (v.plan.get("task_id"), v.plan.get("code"))
                 if permission != self.permission:
@@ -136,7 +163,7 @@ class LiquidPanel:
                     self.send(state=data, route=self.route, draft=v.web_draft if not self.ready else "")
                     self.last, self.route = deepcopy(data), None
                 self.dirty = False
-            v.root.after(35, self.tick)
+            self.timer = v.root.after(12 if active else 350, self.tick)
         except Exception as exc:
             print("[Liquid] Falling back:", type(exc).__name__)
             self.fallback()
@@ -144,6 +171,9 @@ class LiquidPanel:
     def fallback(self):
         self.close()
         v = self.view
+        if v.cached_panel is self:
+            v.cached_panel = None
+            return
         if v.voice_setup:
             v.voice_setup.close()
         v.liquid = None
@@ -166,16 +196,17 @@ class LiquidPanel:
             return
         self.reading_files = True
         self.send(reading=True)
+        epoch = self.attachment_epoch
         existing = list(self.files)
 
         def parse():
             try:
                 items = existing + [document(path) for path in paths]
                 messages("", items)
-                self.inbox.put(("attachments", items, ""))
+                self.inbox.put(("attachments", items, "", epoch))
             except Exception as exc:
                 self.inbox.put(("attachments", existing, str(exc) if type(exc) is ValueError
-                                else "无法解析附件，请检查格式、加密状态和文件权限。"))
+                                else "无法解析附件，请检查格式、加密状态和文件权限。", epoch))
         threading.Thread(target=parse, daemon=True).start()
 
     def dispatch(self, event):

@@ -844,6 +844,18 @@ _FLOWER = (
 )
 
 
+def test_normalized_windows_pointer_calibration():
+    frame = ScreenFrame(jpeg_bytes=b"", width=1001, height=501)
+    def wire(line, space="normalized"):
+        return translate_command_to_skydive(parse_action_line(line), frame, coord_space=space,
+                                            normalized_pointer_offset=(10, -20))
+    assert wire("click 500 500")[0] == "click 510 240"
+    assert wire("drag 0 0 1000 1000")[0] == "drag 10 0 1000 490"
+    assert wire("click 100 100", "pixel")[0] == "click 100 100"
+    pen = "pen 0 0 500 500 1000 1000 width=3"
+    assert wire(pen) == translate_command_to_skydive(parse_action_line(pen), frame)
+
+
 def test_overlay_wire_lines_round_trip_without_pointer_targets():
     frame = ScreenFrame(jpeg_bytes=b"", width=800, height=500)
     for line in (_FLOWER + "clear_ink").splitlines():

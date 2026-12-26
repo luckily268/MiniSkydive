@@ -18,7 +18,9 @@ sealed class PanelHost : Form {
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, int[] margins);
     readonly WebView2 view = new WebView2();
     readonly string folder = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
-    readonly Point anchor;
+    Point anchor;
+    bool requested;
+    protected override bool ShowWithoutActivation { get { return true; } }
     readonly StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) {AutoFlush=true};
     bool ready, exiting;
 
@@ -61,6 +63,7 @@ sealed class PanelHost : Form {
             DwmExtendFrameIntoClientArea(Handle, new int[]{-1,-1,-1,-1});
             BackColor = Color.Black;
         }
+        Show();
         Activate();
         view.Focus();
     }
@@ -92,13 +95,16 @@ sealed class PanelHost : Form {
                     ReleaseCapture();
                     SendMessage(Handle, 0x00A1, 2, 0);
                 } else if (json=="\"painted\"") {
+                    if (!requested) return;
                     Place();
                     output.WriteLine(json);
                 } else if (json.Length < 131072) output.WriteLine(json);
             };
             web.NavigationCompleted += (o,e)=>{
                 if(!e.IsSuccess || ready) { Console.Error.WriteLine(e.WebErrorStatus); Close(); return; }
+                Hide();
                 ready=true;
+                output.WriteLine("\"loaded\"");
                 var worker = new Thread(Read) {IsBackground=true};
                 worker.Start();
             };
@@ -118,7 +124,17 @@ sealed class PanelHost : Form {
                 while (true) {
                     string line = reader.ReadLine();
                     if (line==null) break;
-                    BeginInvoke((Action)(()=>view.CoreWebView2.PostWebMessageAsJson(line)));
+                    BeginInvoke((Action)(()=>{
+                        if (line=="hide") {
+                            requested=false;
+                            Hide();
+                            view.CoreWebView2.PostWebMessageAsJson("{\"park\":true}");
+                        } else if (line.StartsWith("open ")) {
+                            string[] parts=line.Split(' ');
+                            anchor=new Point(int.Parse(parts[1]),int.Parse(parts[2]));
+                            requested=true;
+                        } else view.CoreWebView2.PostWebMessageAsJson(line);
+                    }));
                 }
                 BeginInvoke((Action)(()=>{exiting=true; Close();}));
             } catch (InvalidOperationException) {}
@@ -126,8 +142,10 @@ sealed class PanelHost : Form {
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e) {
-        if (!exiting && ready && e.CloseReason==CloseReason.UserClosing)
-            output.WriteLine("{\"action\":\"fold\"}");
+        if (!exiting && ready && e.CloseReason==CloseReason.UserClosing) {
+            e.Cancel=true;
+            view.CoreWebView2.PostWebMessageAsJson("{\"fold\":true}");
+        }
         base.OnFormClosing(e);
     }
 

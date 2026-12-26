@@ -93,7 +93,7 @@ class TaskShelf:
             return
         if plan and not plan.direct:
             job.update(steps=plan.steps, completed=plan.completed, facts=plan.facts,
-                       results=plan.results[-6:], checks=plan.checks, evidence=plan.evidence,
+                       verification_issue=plan.failed_check(), results=plan.results[-6:], checks=plan.checks, evidence=plan.evidence,
                        updates=plan.updates, calls=plan.calls,
                        status=plan.status, handled=list(plan.handled)[-256:])
         if policy:
@@ -138,12 +138,11 @@ class TaskShelf:
 
 def review(job):
     """Read-only projection of a checkpoint. Never execute saved actions."""
-    from .delivery import requirements, verify
     lines = list(job.get("actions", [])[-12:])
     checks = job.get("checks", {})
     for report in checks.values():
         lines.extend(report.get("问题", [])[:3])
-    issue = verify(requirements(job["goal"], job.get("updates", [])), checks, job.get("evidence", []))
+    issue = job.get("verification_issue")
     if issue:
         lines.append(issue)
     return lines

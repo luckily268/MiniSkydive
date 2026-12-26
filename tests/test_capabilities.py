@@ -31,12 +31,12 @@ def test_visible_only_no_secrets():
     assert visible_controls(root, "电脑") == rows[:1]
 
 
-def workbook(broken=False):
+def workbook(broken=False, third_column="推荐理由"):
     xl = pytest.importorskip("openpyxl")
     from openpyxl.drawing.image import Image as Drawing
     book = xl.Workbook()
     sheet = book.active
-    sheet.append(["型号","价格","推荐理由","截图"])
+    sheet.append(["型号","价格",third_column,"截图"])
     for i in range(5):
         sheet.append([f"电脑{i}", 5100 if broken and i == 0 else 4800+i, "轻便", None])
         if broken and i == 3:
@@ -47,6 +47,15 @@ def workbook(broken=False):
     data = BytesIO()
     book.save(data)
     return data.getvalue()
+
+
+def test_no_implicit_recommendation_column():
+    report = workbook_check.audit(workbook(third_column="备注"), 5, 5000, True)
+    assert report["通过"] and not report["理由完整"]
+    checks = {"目录.xlsx|5|5000|配图": report}
+    goal = "生成Excel，五条记录，单价不超过5000，配图"
+    assert not workbook_check.verify(workbook_check.requirements(goal), checks, [])
+    assert "理由" in workbook_check.verify(workbook_check.requirements(goal + "，包含理由"), checks, [])
 
 
 def test_bad_sheet():
@@ -80,6 +89,8 @@ def test_mcp_and_checkpoint(tmp_path, monkeypatch):
     def run():
         return asyncio.run(skills.run_skill((item,query),None,confirmed=True))[0]
     plan = Plan("生成电脑.xlsx")
+    plan.bind_verifier(skills.verification_skill(skills.discover()[0]))
+    assert plan.verifier is workbook_check
     plan.record_check(query,run())
     assert plan.failed_check()
     plan.results = [{"result":str(i)} for i in range(12)]
@@ -90,6 +101,7 @@ def test_mcp_and_checkpoint(tmp_path, monkeypatch):
         shelf.finish(False,"test")
         back = Plan(plan.goal)
         back.restore(shelf.available()[0])
+        back.bind_verifier(skills.verification_skill(skills.discover()[0]))
         assert back.failed_check()==plan.failed_check()
         assert len(back.results)==6
         path.write_bytes(workbook())

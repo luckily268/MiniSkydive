@@ -1,6 +1,6 @@
 """Inspect a saved workbook locally. No Excel automation, formulas or external links."""
 import ctypes
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
@@ -56,8 +56,6 @@ def audit(data, count=None, budget=None, pictures=False):
             errors.append(f"应有{count}行，实际{len(rows)}行")
         if budget is not None and price is None:
             errors.append("缺少价格列")
-        if pictures and budget is not None and reason is None:
-            errors.append("缺少理由列")
         link = next((i for i, h in enumerate(columns) if re.search(r"来源|链接|网址|url", h, re.I)), None)
         anchors, seen, proofs = set(), {}, []
         # openpyxl exposes existing drawings through Worksheet._images.
@@ -86,8 +84,6 @@ def audit(data, count=None, budget=None, pictures=False):
                     errors.append(f"第{n}行价格超限或无法核实")
                 else:
                     amounts[n] = format(Decimal(m[1].replace(",", "")), ".2f")
-            if reason is not None and not str(row[reason] or "").strip():
-                errors.append(f"第{n}行理由为空")
             if pictures and n not in anchors:
                 errors.append(f"第{n}行缺少嵌入图片")
         return {"通过": not errors, "数据行": len(rows), "配图行": len(anchors),
@@ -116,3 +112,110 @@ def workbook_check(query):
     from ..windows_skills import home
     report["位置"] = "应用工作簿目录" if path.parent == home() / "workbooks" else "桌面"
     return report
+
+
+def _picture_request(text):
+    required = False
+    for match in re.finditer(r"(?P<negative>(?:无需|不用|不要|不需要|取消|去掉)\s*)?(?:配图|截图|插图|图片)", text):
+        required = not match["negative"]
+    return required
+
+
+def requirements(goal, updates=()):
+    text = "\n".join([goal, *updates])
+    if re.match(r"^(请问|如何|怎么|教我|解释)", goal):
+        return {}
+    if not re.search(r"保存|创建|生成|制作|填入|写入|导出|汇总|整理|做一|交付|另存", text):
+        return {}
+    if not re.search(r"excel|xlsx|工作簿", text, re.I):
+        return {}
+    count = re.findall(r"(?<![一二三四五六七八九十两\d])([一二三四五六七八九十两]|[0-9]{1,4})\s*(?:款|行数据|条记录|个产品|种商品)", text)
+    amount = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)"
+    prices = re.findall(
+        rf"(?:预算(?:改为|为)?|不超过|最高(?:单价)?|上限为?)\s*[:：]?\s*[￥¥]?\s*{amount}(?!\d|[,.]\d)"
+        rf"|(?<![\d,.]){amount}\s*元以内", text)
+    number = count[-1] if count else ""
+    if number and not number.isdecimal():
+        number = 2 if number == "两" else "一二三四五六七八九十".index(number) + 1
+    # Only lock a filename when explicitly delimited. Do not guess where Chinese prose ends.
+    filename = re.findall(r'(?:[“「"/\\]|文件名为)([^/\\:*?"<>|“”\n]{1,100}\.xlsx)', text, re.I)
+    return {"filename": filename[-1].strip() if filename else "", "rows": int(number or 0),
+            "budget": "".join(prices[-1]).replace(",", "") if prices else "",
+            "pictures": _picture_request(text),
+            "desktop": bool(re.search(r"(?:保存|另存|汇总|导出|写入|放|存).{0,12}桌面|桌面.{0,5}(?:excel|工作簿|\.xlsx)", text, re.I)),
+            "reason": bool(re.search("理由|原因", text))}
+
+
+def matches(criteria, query):
+    values = [s.strip() for s in query.split("|")]
+    if len(values) > 4:
+        return False
+    name, rows, budget, images = values + [""] * (4 - len(values))
+    try:
+        return (bool(name) and (not criteria["filename"] or name.casefold() == criteria["filename"].casefold())
+                and (not criteria["rows"] or str(criteria["rows"]) == rows)
+                and (not criteria["budget"] or Decimal(criteria["budget"]) == Decimal(budget))
+                and (not criteria["pictures"] or images == "配图"))
+    except InvalidOperation:
+        return False
+
+
+def describe(criteria):
+    if not criteria:
+        return ""
+    return " · ".join(filter(None, [criteria["filename"] or "Excel 文件",
+        "桌面" if criteria["desktop"] else "",
+        f"{criteria['rows']} 行" if criteria["rows"] else "",
+        f"单价 ≤ {criteria['budget']} 元" if criteria["budget"] else "",
+        "逐行理由" if criteria["reason"] else "", "逐行配图" if criteria["pictures"] else ""]))
+
+
+def verify(criteria, checks, evidence):
+    if not criteria:
+        return ""
+    for query, report in reversed(list(checks.items())):
+        if not matches(criteria, query):
+            continue
+        if report.get("stale") or report.get("通过") is not True:
+            return "请按当前要求重新核验工作簿"
+        if criteria["desktop"] and report.get("位置") != "桌面":
+            return "尚未核实文件保存在桌面"
+        if criteria["rows"] and criteria["rows"] != report.get("数据行"):
+            return "数据行数未核实"
+        if criteria["pictures"] and (not report.get("配图行") or report["配图行"] != report.get("数据行")):
+            return "逐行配图未核实"
+        if criteria["reason"] and not report.get("理由完整"):
+            return "未核实每行推荐理由"
+        if criteria["pictures"] and evidence:
+            by_hash = {item["sha256"]: item for item in evidence}
+            rows = report.get("逐行证据", [])
+            if not rows or len(rows) != report.get("数据行") or len({r["行"] for r in rows}) != len(rows):
+                return "逐行图片证据不完整"
+            for row in rows:
+                source = by_hash.get(row["sha256"])
+                if not source or not row["来源"] or row["来源"] != source["url_digest"]:
+                    return f"第{row['行']}行图片与采集记录不匹配"
+                if criteria["budget"] and row.get("价格") not in source.get("prices", []):
+                    return f"第{row['行']}行报价无法在采集的页面中核实"
+        return ""
+    return "缺少匹配的工作簿核验结果：" + describe(criteria) + "。请启用 Excel 交付核验并按原要求检查。"
+
+
+guidance = ("按用户指定的字段制作工作簿，保存后用 workbook_check 核验。"
+            "只有要求逐行配图时才插入图片。使用独立浏览器截图时插入原始 PNG 并在来源列填写完整网址。")
+
+
+def replaces(criteria, previous, query):
+    return (previous.partition("|")[0].strip().casefold() == query.partition("|")[0].strip().casefold()
+            and (not criteria or matches(criteria, query)))
+
+
+def summary(report):
+    return {k: v for k, v in report.items() if k != "逐行证据"}
+
+
+def observe(before, after):
+    def amounts(view):
+        return {format(Decimal(amount.replace(",", "")), ".2f")
+                for amount in re.findall(r"(?:[￥¥]|价格[：:]?)\s*(\d{1,10}(?:,\d{3})*(?:\.\d{1,2})?)(?![\d,.])", view)}
+    return {"prices": sorted(amounts(before) & amounts(after))}

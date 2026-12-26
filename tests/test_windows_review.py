@@ -32,8 +32,9 @@ def test_visible_research():
     goal = "网上搜索五款5000元以内的大学生电脑，汇总到桌面的excel表格，填入价格、理由、对应界面截图，每一步点击/滑动/操作都要在电脑上展示出来"
     assert visible_steps(goal)
     hints = desktop_guidance(goal)
-    for word in ["Edge", "整页", "Excel", "逐行", "重开", "前台", "价格"]:
+    for word in ["Edge", "整页", "前台"]:
         assert word in hints
+    assert not desktop_guidance("生成一个 Excel 工作簿")
     assert not desktop_guidance("打开记事本")
 
 

@@ -69,6 +69,15 @@ def capability(skill):
     return "act"
 
 
+def verification_skill(catalog):
+    # Only bundled, digest-approved implementations can run inside the host.
+    for item in catalog:
+        if item.enabled and capability(item) == "verify" and item.manifest.tool == "workbook_check":
+            from .desktop_skills import workbook_check
+            return workbook_check
+    return None
+
+
 @dataclass(frozen=True)
 class Skill:
     folder: Path

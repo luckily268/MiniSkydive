@@ -14,19 +14,49 @@ import pytest
 from skydive_agent.agent.browser import Browser
 from skydive_agent.windows_skills import SkillError
 from skydive_agent.agent.planner import Plan
+from skydive_agent.desktop_skills import workbook_check
 from skydive_agent.agent.tasks import TaskShelf, review
 from skydive_agent import windows_skills as skills
 
 
+def verified_plan(goal):
+    plan = Plan(goal)
+    plan.bind_verifier(workbook_check)
+    return plan
+
+
+def test_no_implicit_task_policy():
+    plan = Plan("生成带截图的 Excel，预算 800 元")
+    plan.bind_verifier(skills.verification_skill([]))
+    assert not plan.criteria and not plan.failed_check()
+    assert not verified_plan("打开网页看价格").criteria
+
+
+@pytest.mark.parametrize("phrase, expected", [
+    ("预算 5,000 元", "5000"), ("5,000元以内", "5000"),
+    ("预算：￥4,999.99", "4999.99"), ("预算 5,00元以内", ""),
+])
+def test_budget_formats(phrase, expected):
+    assert verified_plan(f"生成 Excel，{phrase}").criteria["budget"] == expected
+
+
+def test_latest_picture_instruction_wins():
+    plan = verified_plan("汇总五款电脑到Excel，预算5000元，附截图")
+    plan.supplement("不需要截图，预算改为 4,900 元")
+    assert not plan.criteria["pictures"] and plan.criteria["budget"] == "4900"
+    plan.supplement("还是要截图")
+    assert plan.criteria["pictures"] and plan.criteria["budget"] == "4900"
+
+
 def test_replay_and_changed_requirements(tmp_path):
-    plan = Plan("汇总五款5000元以内的电脑到Excel，含理由和截图")
+    plan = verified_plan("汇总五款5000元以内的电脑到Excel，含理由和截图")
     assert "缺少" in plan.failed_check()
     report = json.dumps({"通过": True, "理由完整": True, "数据行": 5, "配图行": 5})
     plan.record_check("电脑.xlsx|4|6000", report)
     assert plan.failed_check()
     plan.record_check("电脑.xlsx|5|5000|配图", report)
     assert not plan.failed_check()
-    desktop = Plan("帮我去网上搜索五款5000元以内的适合大学生的电脑，汇总到桌面的excel表格，并填入价格、理由、以及对应界面截图")
+    desktop = verified_plan("帮我去网上搜索五款5000元以内的适合大学生的电脑，汇总到桌面的excel表格，并填入价格、理由、以及对应界面截图")
     desktop.record_check("电脑.xlsx|5|5000|配图", report)
     assert "桌面" in desktop.failed_check()
     plan.supplement("预算改为 4900")
@@ -43,7 +73,7 @@ def test_replay_and_changed_requirements(tmp_path):
         shelf.finish(False, "暂停")
         job = shelf.available()[0]
         assert review(job) == ["保存 · click 成功", "逐行图片证据不完整"]
-        restored = Plan(plan.goal)
+        restored = verified_plan(plan.goal)
         restored.restore(job)
         assert restored.evidence == plan.evidence
         assert restored.failed_check() and restored.criteria["budget"] == "4900"
@@ -81,7 +111,7 @@ def test_local_delivery(tmp_path):
     from openpyxl import Workbook
     from openpyxl.drawing.image import Image
     from skydive_agent.desktop_skills.workbook_check import audit
-    from skydive_agent.agent.delivery import requirements, verify
+    from skydive_agent.desktop_skills.workbook_check import requirements, verify
 
     site = tmp_path / "site"
     site.mkdir()
@@ -100,7 +130,7 @@ def test_local_delivery(tmp_path):
                 assert f"Model {i} " in view, view
                 with pytest.raises(SkillError):
                     await browser.run("点击 " + ref, evidence)
-                await browser.run("截图", evidence)
+                await browser.run("截图", evidence, workbook_check.observe)
                 assert evidence[-1]["source"].endswith(f"/{i}.html")
                 view = await browser.run("快照", evidence)
     try:

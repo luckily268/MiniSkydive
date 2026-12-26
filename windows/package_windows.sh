@@ -25,6 +25,7 @@ rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '
 rsync -a --exclude '.DS_Store' "$ROOT/plugin" "$PKG/"
 cp "$ROOT/windows/miniskydive_win.py" "$PKG/windows/miniskydive_win.py"
 cp "$ROOT/windows/companion.py" "$PKG/windows/companion.py"
+cp "$ROOT/windows/voiceprint_setup.py" "$PKG/windows/voiceprint_setup.py"
 cp "$ROOT/windows/voice_wave.py" "$PKG/windows/voice_wave.py"
 cp "$ROOT/windows/light_art.py" "$PKG/windows/light_art.py"
 cp "$ROOT/windows/pet_motion.py" "$PKG/windows/pet_motion.py"

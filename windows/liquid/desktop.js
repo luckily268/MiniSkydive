@@ -205,6 +205,35 @@
    })
    detail.append(btn('账户用量',()=>{post('usage');usage()},'row'))
  }
+ const voiceprintLabel=()=>current.voiceprintBound?'只听我的声音 · 已启用':'只听我的声音 · 绑定'
+ const voiceprint=action=>post('voiceprint',action)
+ function enrollment(info){
+   const add=popup('只听我的声音')
+   // Keyboard clicks have (0,0) coordinates and would trigger backdrop dismissal.
+   const action=(label,value,cls='row')=>add(btn(label,e=>{
+     e.stopPropagation()
+     voiceprint(value)
+   },cls))
+   pop.dataset.enrolling='yes'
+   add(el('small','mint',info.title))
+   add(el('p','',info.phrase))
+   add(el('p','mint',info.message))
+   if(!info.busy){
+     if(info.ready){
+       action('试说验证','test','row primary')
+       action('重新录入','record')
+       action(info.confirm?'确认删除':'删除声纹',info.confirm?'confirm':'delete','row warn')
+     }else action(info.record,'record','row primary')
+   }
+   add(el('p','','语音指令已暂停。仅在本机比对，保存加密声纹，不保存录音。回放或多人同时说话可能误触发。'))
+   pop.lastChild.textContent=info.busy?'取消并返回':'返回'
+ }
+ pop.addEventListener('close',()=>{
+   if(pop.dataset.enrolling){
+     delete pop.dataset.enrolling
+     voiceprint('back')
+   }
+ })
  screens[2]=()=>{
    const d={...state}
    segment('语音识别',['本地识别','远程接口'],d,'asr',update)
@@ -213,6 +242,11 @@
    const wake=detail.lastChild
    function update(){key.parentNode.hidden=!d.asr;wake.hidden=!!d.asr||current.config.dialect!=='deepseek'}
    update()
+   if(current.voiceprintBound!=null){
+     const bind=btn(voiceprintLabel(),()=>voiceprint('open'),'row')
+     bind.id='voiceprint'
+     detail.append(bind)
+   }
    segment('控制目标',['Windows','安卓 ADB'],d,'target')
    toggle('虚拟光标',d,'cursor')
    saveButton(()=>{
@@ -304,6 +338,10 @@
      $('#heading small').textContent=v.preview?'仅本次预览有效':''
    }
    if(pop.open&&pop.dataset.usage&&JSON.stringify(old?.usage)!==JSON.stringify(v.usage))usage()
+   if($('#voiceprint'))$('#voiceprint').textContent=voiceprintLabel()
+   if(v.enrollment && (!old?.enrollment || (pop.open && JSON.stringify(old.enrollment)!==JSON.stringify(v.enrollment)))){
+     enrollment(v.enrollment)
+   }else if(!v.enrollment && pop.dataset.enrolling && pop.open)pop.close()
    if(activeTab()===2&&page>=0&&$('#heading small'))$('#heading small').textContent=v.preview?'仅本次预览有效':v.saving?'正在保存…':''
    if(v.tip&&old&&v.tip!==old.tip)notify(v.tip)
    if(first){

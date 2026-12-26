@@ -33,6 +33,8 @@ def snapshot(v):
     if v.chat.active and len(code) == 3 and code.isdecimal():
         plan["voice"] = "语音说「授权 " + " ".join(code) + "」或「拒绝」"
     return dict(preview=v.preview, ready=v.ready, busy=bool(v.chat.active),
+                voiceprintBound=v.voice_profile.path.exists() if v.voice_profile and v.mute and not v.preview else None,
+                enrollment=v.voice_setup.panel_state() if v.voice_setup else None,
                 live=v.live, standby=v.standby, hearing=v.hearing, notice=v.chat.notice,
                 turns=transcript(v.visible_turns()[-8:]), phase=v.chat.phase, version=v.version,
                 queued=v.queued_tasks, saved=v.saved_tasks, confirm=v.confirm_resume, plan=plan,
@@ -136,6 +138,8 @@ class LiquidPanel:
     def fallback(self):
         self.close()
         v = self.view
+        if v.voice_setup:
+            v.voice_setup.close()
         v.liquid = None
         v.web_panel = False
         if v.tab:
@@ -163,7 +167,7 @@ class LiquidPanel:
             self.send(submitted=not v.entry_text.get())
         elif a == "reset" and not v.chat.active:
             v.new_view()
-        elif a == "voice":
+        elif a == "voice" and not v.voice_setup:
             if v.live or v.standby:
                 if v.mute:
                     v.mute()
@@ -230,7 +234,22 @@ class LiquidPanel:
 
     def live_action(self, a, val):
         v = self.view
-        if a == "skills":
+        if a == "voiceprint" and v.voice_profile and v.mute and v.tab == "设置":
+            setup = v.voice_setup
+            if val == "open" and not setup:
+                v.page = "语音与控制"
+                v.open_voice_setup()
+            elif setup and val == "back":
+                setup.back()
+            elif setup and not setup.busy:
+                if val == "record":
+                    setup.start()
+                elif setup.bound and not setup.vectors:
+                    if val == "test":
+                        setup.start(test=True)
+                    elif val == ("confirm" if setup.confirm else "delete"):
+                        setup.delete()
+        elif a == "skills":
             v.reload_skills()
         elif a == "skill":
             for item in v.skills:

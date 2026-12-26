@@ -44,6 +44,7 @@ from skydive_agent.actions.windows_executor import (
     relaunch_windows_as_admin,
 )
 from skydive_agent.api.skydive_session import resample_pcm16
+from skydive_agent.audio.voiceprint import Profile, VoiceGate
 from skydive_agent.types import ScreenFrame
 from skydive_agent import __version__
 from skydive_agent.windows_updates import check_release, download_setup, verified
@@ -367,6 +368,7 @@ class MiniSkydiveWindowsClient:
         self.backend_id = backend_id
         saved_init = _load_saved_win_settings()
         self.reasoning_mode = saved_init.get("reasoning_mode", "auto")
+        self.voice_profile = Profile(_win_settings_path().parent, APP_ROOT / "models" / "voiceprint")
         self.wake_word = (saved_init.get("wake_word", True) and saved_init.get("asr_mode", "local") == "local"
                           and saved_init.get("dialect") not in ("openai_realtime", "gemini_live"))
         self.auto_update_check = saved_init.get("auto_update_check", True)
@@ -414,6 +416,7 @@ class MiniSkydiveWindowsClient:
                 close=self._quit_app, settings=self._save_panel_settings,
                 microphone=self._toggle_mic, live=self.live_on, initial=saved_init,
                 mute=self._mute_mic,
+                voice_profile=self.voice_profile,
                 mirror=lambda: webbrowser.open(self._http_base() + "/console"),
                 check_updates=self._check_updates, version=__version__,
                 download_update=self._download_update,
@@ -644,6 +647,8 @@ class MiniSkydiveWindowsClient:
             self.task_active = False
             self.stop_btn.pack_forget()
 
+    _mic_generation = 0
+
     def _can_standby(self) -> bool:
         # Standby audio must never be sent to a remote WebSocket server.
         return bool(self.panel and self.wake_word and urlsplit(self.ws_url).hostname in ("127.0.0.1", "::1", "localhost"))
@@ -697,6 +702,7 @@ class MiniSkydiveWindowsClient:
             self._apply_live_state(True, status_hint="Listening")
 
     def _mute_mic(self, *, standby: bool = False, idle: bool = False) -> None:
+        self._mic_generation += 1
         self._want_standby = standby and self._can_standby()
         self._apply_live_state(False, status_hint="Paused")
         data = {"reason": "idle_timeout"} if idle else {}
@@ -1433,10 +1439,13 @@ class MiniSkydiveWindowsClient:
             elif kind == "mic_failed":
                 self._mute_mic()
                 self._show_caption("麦克风不可用，请检查设备和 Windows 麦克风权限。")
+            elif kind == "voice_failed":
+                self._mute_mic()
+                self._show_caption("声纹验证不可用，已关麦。请在语音与控制中重新录入。")
             elif kind == "wake_setting":
                 changed = self.wake_word != payload
                 self.wake_word = bool(payload)
-                if changed and not self.live_on:
+                if changed and not self.live_on and not getattr(self.panel, "voice_setup", None):
                     self._mute_mic(standby=self.wake_word)
             elif self.panel and kind in ("connected", "say.preview", "task.shelf", "task.plan", "task.updated", "task.outcome", "error", "action", "hearing",
                                          "pet_action", "pet_action_end",
@@ -1732,13 +1741,19 @@ class MiniSkydiveWindowsClient:
                                         pass
                                 continue
 
-                            audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=48)
+                            generation = self._mic_generation
+                            audio_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=100)
+                            gate = VoiceGate(self.voice_profile)
 
-                            def cb(indata: Any, _frames: int, _time_info: Any, _status: Any) -> None:
+                            def enqueue(data: bytes, target=audio_q) -> None:
+                                if not target.full():
+                                    target.put_nowait(b"" if self.voice_profile.recording.exists() else data)
+
+                            def cb(indata: Any, _frames: int, _time_info: Any, _status: Any, enqueue=enqueue) -> None:
                                 if self._mic_enabled and not self.stop_flag.is_set():
                                     data = bytes(indata)
                                     try:
-                                        loop.call_soon_threadsafe(audio_q.put_nowait, data)
+                                        loop.call_soon_threadsafe(enqueue, data)
                                     except Exception:
                                         pass
 
@@ -1749,17 +1764,28 @@ class MiniSkydiveWindowsClient:
                                 try:
                                     blk = max(256, int(round(rate_try * 0.04)))
                                     with sd.RawInputStream(samplerate=rate_try, blocksize=blk, channels=1, dtype="int16", callback=cb):
-                                        while self._mic_enabled and not self.stop_flag.is_set():
+                                        while self._mic_enabled and not self.stop_flag.is_set() and generation == self._mic_generation:
                                             try:
                                                 pcm = await asyncio.wait_for(audio_q.get(), timeout=0.12)
                                             except TimeoutError:
                                                 continue
-                                            if not self._mic_enabled:
+                                            if not self._mic_enabled or generation != self._mic_generation:
                                                 break
+                                            if not pcm:
+                                                gate = VoiceGate(self.voice_profile)
+                                                continue
                                             if self.live_on and self.panel:
                                                 self.ui_queue.put(("level", _mic_rms(pcm)))
                                             if rate_try != 24000:
                                                 pcm = resample_pcm16(pcm, rate_try, 24000)
+                                            try:
+                                                pcm = await gate.feed(pcm)
+                                            except Exception as exc:
+                                                print(f"[WIN-VOICE] Verification unavailable: {type(exc).__name__}", flush=True)
+                                                self.ui_queue.put(("voice_failed", None))
+                                                break
+                                            if not pcm or not self._mic_enabled or generation != self._mic_generation or self.stop_flag.is_set():
+                                                continue
                                             aud_seq += 1
                                             pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
                                             await ws.send(pkt)
@@ -1768,9 +1794,10 @@ class MiniSkydiveWindowsClient:
                                     raise
                                 except Exception as exc:
                                     last_exc = exc
-                            if self._mic_enabled and not self.stop_flag.is_set():
-                                print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
-                                self.ui_queue.put(("mic_failed", None))
+                            if self._mic_enabled and not self.stop_flag.is_set() and generation == self._mic_generation:
+                                if last_exc is not None:
+                                    print(f"[WIN-AUDIO] Microphone stream unavailable: {last_exc}", flush=True)
+                                    self.ui_queue.put(("mic_failed", None))
                                 await asyncio.sleep(0.25)
 
                     tasks = [

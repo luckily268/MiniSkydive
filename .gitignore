@@ -17,6 +17,7 @@ app/build/
 # Runtime logs, recordings & session history
 runs/
 models/sensevoice/
+models/voiceprint/
 *.log
 .env
 .env.local

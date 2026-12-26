@@ -20,7 +20,8 @@ def clean(value):
     if isinstance(value, list):
         return [clean(v) for v in value]
     if isinstance(value, dict):
-        return {k: clean(v) for k, v in value.items()}
+        return {k: v if k in ("sha256", "来源", "url_digest") and isinstance(v, str)
+                and re.fullmatch("[a-f0-9]{64}", v) else clean(v) for k, v in value.items()}
     return value
 
 
@@ -92,7 +93,8 @@ class TaskShelf:
             return
         if plan and not plan.direct:
             job.update(steps=plan.steps, completed=plan.completed, facts=plan.facts,
-                       results=plan.results[-6:], updates=plan.updates, calls=plan.calls,
+                       results=plan.results[-6:], checks=plan.checks, evidence=plan.evidence,
+                       updates=plan.updates, calls=plan.calls,
                        status=plan.status, handled=list(plan.handled)[-256:])
         if policy:
             job.update(mode=policy.key, executed=policy.steps)
@@ -134,6 +136,19 @@ class TaskShelf:
         self.db.close()
 
 
+def review(job):
+    """Read-only projection of a checkpoint. Never execute saved actions."""
+    from .delivery import requirements, verify
+    lines = list(job.get("actions", [])[-12:])
+    checks = job.get("checks", {})
+    for report in checks.values():
+        lines.extend(report.get("问题", [])[:3])
+    issue = verify(requirements(job["goal"], job.get("updates", [])), checks, job.get("evidence", []))
+    if issue:
+        lines.append(issue)
+    return lines
+
+
 class TaskControl:
     """Foreground ownership and queue transitions on the session event loop."""
 
@@ -143,6 +158,7 @@ class TaskControl:
             return
         def item(job):
             return {k: job[k] for k in ("id", "goal", "reason", "inflight", "completed")} | {
+                "review": review(job),
                 "total": len(job["steps"]), "last": job.get("status", ""),
                 "update": job["updates"][-1] if job["updates"] else ""}
         self.saved_tasks = shelf.available()

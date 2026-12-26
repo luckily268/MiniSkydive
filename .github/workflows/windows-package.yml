@@ -74,7 +74,7 @@ jobs:
       - name: Build Liquid WebView2 panel
         shell: pwsh
         run: ./windows/liquid/build.ps1
-      - run: python -m pytest -q tests/test_liquid_panel.py
+      - run: python -m pytest -q tests/test_liquid_panel.py tests/test_windows_review.py tests/test_capabilities.py
       - run: python windows/package_windows.py
       - id: version
         shell: pwsh

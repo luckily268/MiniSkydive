@@ -138,7 +138,9 @@ def test_session_revision_keeps_task_identity(tmp_path):
         await asyncio.sleep(0)
         original_id = session._active_task_id
         assert original_id
+        session.emit = AsyncMock(wraps=session.emit)
         await session._route_final_voice("顺便打开 README")
+        session.emit.assert_any_await("task.voice_update", task_id=original_id, text="顺便打开 README")
         await asyncio.sleep(0)
         assert session._active_task_id == original_id
         assert session._tasks[original_id]["state"] == "active"

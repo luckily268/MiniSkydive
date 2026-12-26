@@ -75,19 +75,22 @@ def build(uv: Path, models: Path) -> None:
             elif name.startswith("plugin/") or name.endswith(".py"):
                 copy(ROOT / name, pkg / name)
         for name in ("pyproject.toml", "config.toml", "LICENSE", "README.md", "docs/windows.zh-CN.md",
+                     "docs/windows-capabilities.zh-CN.md",
                      "windows/launch_windows.py", "windows/start_windows.bat", "windows/miniskydive_win.py",
                      "preview/liquid.html", "windows/liquid_panel.py", "windows/liquid/desktop.css",
                      "windows/liquid/desktop.js", "windows/preview.bat", "windows/companion.py", "windows/light_art.py", "windows/layered.py",
                      "windows/voice_wave.py", "windows/pet_motion.py", "windows/native_pet.py", "windows/pet_protocol.py",
                      "windows/install_windows.bat", "windows/uninstall.ps1", "windows/pet_bubbles.py", "windows/account_usage.py", "src/skydive_agent/agent/planner.py",
                      "src/skydive_agent/agent/tasks.py", "src/skydive_agent/agent/policy.py", "src/skydive_agent/context/layers.py",
-                     "src/skydive_agent/skill_install.py"):
+                     "src/skydive_agent/agent/browser.py", "src/skydive_agent/agent/delivery.py",
+                     "windows/install_browser.ps1", "plugin/windows-skills/playwright/package.json",
+                     "plugin/windows-skills/playwright/package-lock.json", "src/skydive_agent/skill_install.py"):
             copy(ROOT / name, pkg / name)
-        for feature in ("ocr", "annotate", "clipboard", "hands", "multiclick"):
+        for feature in ("ocr", "annotate", "clipboard", "hands", "multiclick", "browser_view", "workbook_check", "playwright"):
             for entry in ("server.py", "skill.json"):
                 name = f"plugin/windows-skills/{feature}/{entry}"
                 copy(ROOT / name, pkg / name)
-        for module in ("__init__", "vision", "clipboard", "hands", "multiclick"):
+        for module in ("__init__", "vision", "clipboard", "hands", "multiclick", "browser_view", "workbook_check"):
             name = f"src/skydive_agent/desktop_skills/{module}.py"
             copy(ROOT / name, pkg / name)
         for required in ("src/skydive_agent/actions/tab_target.py", "src/skydive_agent/actions/voice_interaction.py",

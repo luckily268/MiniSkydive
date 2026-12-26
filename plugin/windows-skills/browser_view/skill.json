@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "browser_view",
+  "name": "浏览器可见控件",
+  "prefixes": [
+    "读取网页控件",
+    "/viewpage"
+  ],
+  "command": "server.py",
+  "tool": "browser_view",
+  "arguments": {
+    "query": "$input"
+  },
+  "output": "text",
+  "timeout": 20,
+  "description": "只读当前浏览器可见网页的控件类型、名称和屏幕像素边界。query 可填一个关键词或留空。定位后用新画面复核再点击。不会读取输入框值。"
+}

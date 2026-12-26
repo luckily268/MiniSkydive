@@ -1399,7 +1399,9 @@ class MiniSkydiveWindowsClient:
                     ))
         if len(pts) >= 4:
             width = max(2, int(round(float(params.get("width") or (22 if shape == "marker" else 5)))))
-            lid = self.canvas.create_line(*pts, fill=color, width=width, capstyle="round", joinstyle="round", smooth=True)
+            closed = len(pts) >= 8 and pts[:2] == pts[-2:]
+            lid = self.canvas.create_line(*pts, fill=color, width=width, capstyle="round", joinstyle="round",
+                                          smooth=not closed)
             self._extend_and_record([lid], expiry)
 
     def _extend_and_record(self, ids: list[int], expiry: float) -> None:
@@ -1438,7 +1440,7 @@ class MiniSkydiveWindowsClient:
                 self.wake_word = bool(payload)
                 if changed and not self.live_on:
                     self._mute_mic(standby=self.wake_word)
-            elif self.panel and kind in ("connected", "say.preview", "task.shelf", "task.plan", "task.updated", "task.outcome", "error", "action", "hearing",
+            elif self.panel and kind in ("connected", "say.preview", "task.shelf", "task.plan", "task.voice_update", "task.updated", "task.outcome", "error", "action", "hearing",
                                          "pet_action", "pet_action_end",
                                          "saved", "config", "level", "update_result", "update_progress", "update_download"):
                 previous = self.panel.new_version
@@ -1790,7 +1792,7 @@ class MiniSkydiveWindowsClient:
                                 self.ui_queue.put(("connected", True))
                                 if self.panel:
                                     threading.Thread(target=self._read_panel_settings, daemon=True).start()
-                            elif etype in ("task.plan", "task.shelf"):
+                            elif etype in ("task.plan", "task.shelf", "task.voice_update"):
                                 self.ui_queue.put((etype, d))
                             elif etype in ("task.updated", "task.outcome"):
                                 task_running = etype == "task.updated" and d.get("state") == "active" and not d.get("skill")

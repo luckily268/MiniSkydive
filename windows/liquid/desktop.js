@@ -14,6 +14,25 @@
  const more = btn('',menu,'')
  more.title='历史与账户'; more.append(svg('list')); more.type='button'
  $('#mic').before(more)
+ const attach=btn('＋',()=>post('attach'),'')
+ attach.type='button'
+ attach.id='attach'
+ attach.title='添加图片、PDF、Word、Excel 或文本'
+ attach.setAttribute('aria-label',attach.title)
+ more.before(attach)
+ const tray=el('div','attachments')
+ message.before(tray)
+ let files=[],reading=false
+ function showFiles(){
+   tray.replaceChildren()
+   attach.disabled=reading
+   if(reading)tray.append(el('small','','正在读取附件…'))
+   if(files.length)tray.append(el('small','','发送后交给当前模型分析 · 点击文件移除'))
+   files.forEach((name,i)=>{
+     const b=btn(name+' ×',()=>post('removeFile',i),'pill')
+     b.type='button';b.disabled=reading;tray.append(b)
+   })
+ }
  const originalShow=show, originalChoose=choose, originalRefresh=refresh, originalOpen=openPage
  let current, first=true, lastTurn='', pending=''
  const activeTab=()=>all('section').findIndex(s=>!s.hidden)
@@ -39,7 +58,8 @@
  all('#ideas button').forEach((b,i)=>b.onclick=()=>{message.value+=(message.value?' ':'')+prompts[i];message.focus()})
  $('form').onsubmit=e=>{
    e.preventDefault()
-   if(!message.value.trim())return
+   if(reading||(!message.value.trim()&&!files.length))return
+   if(files.length&&!message.value.trim())message.value='请分析附件'
    if(message.value.length>16000)return notify('请将要求缩短至 16000 字以内')
    pending=message.value
    post('submit',pending)
@@ -120,6 +140,8 @@
      const list=p.steps||[],done=p.completed||0
      task.append(row(p.status||v.phase,el('small','mint',list.length?done+' / '+list.length:'')))
      task.append(el('h2','',p.goal||v.turns.at(-1)?.prompt||'当前任务'))
+     if(p.acceptance)task.append(el('p','mint','验收要求 · '+p.acceptance))
+     if(p.screenshots)task.append(el('small','','已登记网页截图 '+p.screenshots+' 张'))
      if(v.busy&&p.pending){
        const answer=allow=>post('permission',allow,{task:id,generation:v.generation})
        task.append(el('p','',p.permission||'操作需要确认'),el('small','mint',p.voice||'请确认本次操作'),row(btn('拒绝',()=>answer(false)),btn('仅允许本次',()=>answer(true),'pill primary')))
@@ -142,6 +164,12 @@
      for(const job of rows){
        task.append(el('p','',job.goal))
        if(job.reason)task.append(el('small','',job.reason))
+       if(job.review?.length){
+         const history=el('details','')
+         history.append(el('summary','','查看执行记录'))
+         for(const line of job.review)history.append(el('p','',line))
+         task.append(history)
+       }
        if(job.inflight)task.append(el('p','mint','请先核对上次操作 · '+job.inflight))
        const controls=row(btn('移除',()=>confirmAction('移除任务',job.goal,()=>post('discard',job.id))))
        if(rows===v.saved&&!v.busy)controls.append(btn(job.id===v.confirm?'已核对，确认恢复':'继续执行',()=>post('resume',job.id),'pill primary'))
@@ -314,6 +342,11 @@
    }
  }
  bridge.addEventListener('message',({data})=>{
+   if(data.files||typeof data.reading==='boolean'){
+     if(data.files)files=data.files
+     if(typeof data.reading==='boolean')reading=data.reading
+     showFiles()
+   }
    if(first&&data.draft)message.value=data.draft
    if(data.state)update(data.state,data.route)
    if(data.history)history(data.history)

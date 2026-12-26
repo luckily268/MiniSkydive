@@ -175,6 +175,8 @@ class Conversation:
     def receive(self, kind, value):
         if kind == "task.updated" and value.get("state") == "active":
             self.begin(value.get("title") or "屏幕任务", str(value["task_id"]))
+        elif kind == "task.voice_update" and self.active and self.active.task == str(value["task_id"]):
+            self.active.prompt += "\n" + value["text"]
         elif kind == "task.outcome":
             self.finish(value.get("outcome"), str(value["task_id"]), value.get("reason", ""))
         elif kind == "status":

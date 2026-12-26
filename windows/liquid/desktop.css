@@ -33,3 +33,7 @@ dialog{overscroll-behavior:contain}
 #reset.running{color:#ffbcb1}
 .pill.primary{background:var(--mint)}
 @media(max-height:580px){#orb{height:115px}#ideas{margin:12px 0}}
+.attachments:not(:empty){display:flex;flex-wrap:wrap;gap:5px;max-height:100px;overflow:auto;margin-bottom:6px}
+.attachments small{width:100%}
+.attachments button{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#log .me{white-space:pre-wrap;overflow-wrap:anywhere}

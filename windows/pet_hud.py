@@ -7,8 +7,10 @@ import time
 from PIL import Image, ImageDraw
 
 if __package__:
+    from .light_art import ribbon_image
     from .pet_bubbles import font, monitor_area
 else:
+    from light_art import ribbon_image
     from pet_bubbles import font, monitor_area
 
 MINT = "#91EFDB"
@@ -105,7 +107,7 @@ def glass(w,h,radius):
 
 
 class Panel:
-    def __init__(self, owner, action):
+    def __init__(self, owner, *, voice=False):
         import tkinter as tk
         if __package__:
             from .layered import Surface
@@ -117,18 +119,17 @@ class Panel:
         win.attributes("-topmost", True)
         win.geometry("1x1+0+0")
         self.surface = Surface(win)
-        self.hover = False
         self.visible = False
         self.last = None
-        self.width = 1
         user = ct.WinDLL("user32")
         hwnd = self.surface.hwnd
-        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | 0x08000080)
+        # WS_EX_TRANSPARENT makes the layered task bar click-through.
+        flags = 0x08000080 | (0 if voice else 0x20)
+        user.SetWindowLongW(hwnd, -20, user.GetWindowLongW(hwnd, -20) | flags)
         user.SetWindowDisplayAffinity(hwnd, 0x11)
-        win.bind("<Enter>", lambda e: setattr(self, "hover", True))
-        win.bind("<Leave>", lambda e: setattr(self, "hover", False))
-        win.bind("<ButtonRelease-1>", lambda e: action(e.x/self.width))
-        win.bind("<Button-3>", lambda e: owner.open_panel())
+        if voice:
+            win.bind("<ButtonRelease-1>", lambda e: owner.close_wave())
+            win.bind("<Button-3>", lambda e: owner.open_panel())
 
     def show(self, frame, pos):
         if self.visible and self.last and self.last[0] is frame and self.last[1] == pos:
@@ -137,7 +138,6 @@ class Panel:
             self.win.deiconify()
             self.win.update_idletasks()
             self.visible = True
-        self.width = frame.width
         self.surface.show(frame, *pos)
         self.last = frame, pos
 
@@ -145,7 +145,7 @@ class Panel:
         if self.visible:
             self.win.withdraw()
             self.last = None
-            self.visible = self.hover = False
+            self.visible = False
 
 
 class PetHUD:
@@ -156,8 +156,6 @@ class PetHUD:
         self.until = self.result_until = self.progress = 0
         self.result = ""
         self.last = time.monotonic()
-        self.task_id = None
-        self.controls = False
         self.width = 0
         self.caption_key = None
         self.rows = []
@@ -179,31 +177,21 @@ class PetHUD:
         self.result = outcome
         self.result_until = time.monotonic() + (2 if outcome == "completed" else 5)
 
-    def control(self, x):
-        v = self.owner
-        if self.controls and v.chat.active and self.task_id == v.chat.active.task and not v.plan.get("code"):
-            if x >= 2/3:
-                v.stop()
-                return
-            if x >= 1/3 and self.task_id and v.task_control:
-                v.task_control("task.pause", {"task_id": self.task_id, "paused": not v.task_paused})
-                return
-        v.layout("任务")
-
     def wave_frame(self, now, dt):
         v = self.owner
         p = v.p
         face = font(p(14))
+        wave_width = p(80)
         if now >= self.until or not v.live:
             self.text = ""
         key = (self.text, v.scale)
         if self.caption_key != key:
             self.caption_key = key
             self.rows = caption(self.text, face, p(182)) if self.text else []
-            self.target = p(58) + (math.ceil(max(map(face.getlength, self.rows))) + p(10) if self.rows else 0)
+            self.target = wave_width + (math.ceil(max(map(face.getlength, self.rows))) + p(12) if self.rows else 0)
         rows = self.rows
         target = self.target
-        self.width = self.width or p(58)
+        self.width = self.width or wave_width
         self.width += (target - self.width) * (1 - math.exp(-dt*25))
         if abs(self.width-target) < 1:
             self.width = target
@@ -211,20 +199,21 @@ class PetHUD:
         frame, pen = glass(max(target, round(self.width)), height, p(15))
         mid = height//2
         env = v.wave.envelope
-        for i in range(7):
-            level = env.sample(i/6) if now-env.last < .3 else 0
-            amplitude = p(2 + 8*level + .8*math.sin(now*5+i))
-            x = p(14+5*i)
-            pen.rounded_rectangle((x-p(1),mid-amplitude,x+p(1),mid+amplitude),p(1), MINT)
+        if now - env.last > .12:
+            env.update(0, now - .09)
+        # Supersample the original orb ribbon to retain the fine luminous edges.
+        size = (wave_width - 2*p(4), p(30))
+        light = ribbon_image((2*size[0], 2*size[1]), now, v.wave.levels())
+        frame.alpha_composite(light.resize(size, Image.Resampling.LANCZOS), (p(4), mid-size[1]//2))
         for i, line in enumerate(rows):
-            pen.text((p(53), mid + p(21)*(i-(len(rows)-1)/2)), line, INK, font=face, anchor="lm")
+            pen.text((wave_width, mid + p(21)*(i-(len(rows)-1)/2)), line, INK, font=face, anchor="lm")
         if self.width < target:
             # Reveal the newest words as the caption expands, without scaling the type.
             clip = round(self.width)
             short, _ = glass(clip, height, p(15))
-            short.paste(frame.crop((0,0,p(48),height)), (0,0))
-            if clip > p(61):
-                short.paste(frame.crop((target-clip+p(50),0,target-p(10),height)), (p(50),0))
+            short.paste(frame.crop((0,0,wave_width-p(4),height)), (0,0))
+            if clip > wave_width+p(11):
+                short.paste(frame.crop((target-clip+wave_width,0,target-p(10),height)), (wave_width,0))
             frame = short
         k = self.progress
         scale = .65 + .35*(1-(1-k)**3) + .045*math.sin(k*math.pi)
@@ -236,24 +225,19 @@ class PetHUD:
     def task_state(self, now):
         v = self.owner
         plan = v.plan
-        self.task_id = v.chat.active.task if v.chat.active else None
-        self.controls = False
         if not v.chat.active:
             if not self.result or now >= self.result_until:
                 return None
             if self.result == "completed":
                 return "已完成", MINT, 1
             if self.result in ("paused", "max_steps"):
-                return "已暂停 · 查看任务", AMBER, 0, "pause"
+                return "已暂停", AMBER, 0, "pause"
             if self.result in ("cancelled", "stopped", "superseded"):
                 return "已停止", INK, 0
-            return "执行失败 · 查看详情", RED, 0
+            return "执行失败", RED, 0
         self.result = ""
         if plan.get("code"):
-            return "等待授权 · 查看请求", AMBER, 0
-        if self.task and self.task.hover and self.task_id:
-            self.controls = True
-            return ("补充" if plan.get("task_id") else "详情") + ("|继续|" if v.task_paused else "|暂停|") + "停止", INK, -1
+            return "等待授权", AMBER, 0
         if v.task_paused or v.hearing:
             return "等待补充" if v.hearing else "已暂停", AMBER, 0, "pause"
         steps = plan.get("steps") or []
@@ -271,7 +255,6 @@ class PetHUD:
 
         face = font(p(14))
         small = font(p(12))
-        controls = fraction == -1
         progress = symbol == "progress"
         paused = symbol == "pause"
         text = text.splitlines()[0][:80] if text else ""
@@ -280,38 +263,31 @@ class PetHUD:
         leading = p(23) if icon else 0
         trailing = p(13) + math.ceil(small.getlength(counter)) if counter else 0
         fixed = 2*pad + leading + trailing
-        # Keep the hit area stable when hover reveals the three actions.
         limit = p(236)
         while len(text)>1 and face.getlength(text)>limit-fixed:
             text = text[:-2].rstrip()+"…"
         width = fixed + math.ceil(face.getlength(text))
-        w = limit if controls else width + width%2
+        w = width + width%2
         h = p(38)
         frame, pen = glass(w, h, h//2)
         mid = h//2-1
-        if controls:
-            for i, label in enumerate(text.split("|")):
-                pen.text(((i+.5)*w/3,mid), label, RED if i==2 else INK, font=face, anchor="mm")
-                if i:
-                    pen.line((i*w/3, h*.34, i*w/3, h*.66), (92,98,110,225), max(1,p(.6)))
-        else:
-            x = pad+p(7)
-            r = p(7)
-            box = (x-r,mid-r,x+r,mid+r)
-            if fraction == 1:
-                pen.ellipse(box, MINT)
-                pen.line([(x-p(3.5),mid),(x-p(1),mid+p(2.5)),(x+p(4),mid-p(2.5))],
-                         "#143832", max(2,p(1.7)),joint="curve")
-            elif paused:
-                for dx in (-2.6,2.6):
-                    px = x+p(dx)
-                    pen.rounded_rectangle((px-p(1.2),mid-p(5),px+p(1.2),mid+p(5)),p(1),AMBER)
-            elif progress:
-                pen.ellipse(box,outline="#697281",width=p(2))
-                if fraction:
-                    pen.arc(box,-90,-90+360*fraction,MINT,width=p(2))
-                pen.text((w-pad,mid),counter,"#CFD6E2",font=small,anchor="rm")
-            pen.text((pad+leading,mid),text,INK if icon else color,font=face,anchor="lm")
+        x = pad+p(7)
+        r = p(7)
+        box = (x-r,mid-r,x+r,mid+r)
+        if fraction == 1:
+            pen.ellipse(box, MINT)
+            pen.line([(x-p(3.5),mid),(x-p(1),mid+p(2.5)),(x+p(4),mid-p(2.5))],
+                     "#143832", max(2,p(1.7)),joint="curve")
+        elif paused:
+            for dx in (-2.6,2.6):
+                px = x+p(dx)
+                pen.rounded_rectangle((px-p(1.2),mid-p(5),px+p(1.2),mid+p(5)),p(1),AMBER)
+        elif progress:
+            pen.ellipse(box,outline="#697281",width=p(2))
+            if fraction:
+                pen.arc(box,-90,-90+360*fraction,MINT,width=p(2))
+            pen.text((w-pad,mid),counter,"#CFD6E2",font=small,anchor="rm")
+        pen.text((pad+leading,mid),text,INK if icon else color,font=face,anchor="lm")
         return frame.resize((w//2,h//2),Image.Resampling.LANCZOS)
 
     def tick(self, rect, now):
@@ -330,14 +306,14 @@ class PetHUD:
                           bar.size if bar else (0,0), v.p(6))
         if wave:
             if not self.voice:
-                self.voice = Panel(v,lambda x:v.close_wave())
+                self.voice = Panel(v, voice=True)
             self.voice.show(wave,vp)
         elif self.voice:
             self.voice.hide()
             self.width = 0
         if bar:
             if not self.task:
-                self.task = Panel(v,self.control)
+                self.task = Panel(v)
             self.task.show(bar,tp)
             l,t,r,b = rect
             return l,min(t,tp[1]),r,max(b,tp[1]+bar.height)

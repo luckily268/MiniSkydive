@@ -510,14 +510,18 @@ def test_pet_notice_pause_resume_and_stop(tk_host):
         assert not view.wave.summary.winfo_ismapped() and not view.wave.win.winfo_ismapped()
         assert view.hud.voice.visible and view.hud.task.visible
         assert view.hud.text == "补充说明"
-        label = view.hud.task.win
-        label.event_generate("<Enter>")
+        import ctypes
+        task = view.hud.task
+        style = ctypes.windll.user32.GetWindowLongW(task.surface.hwnd, -20)
+        assert style & 0x20  # WS_EX_TRANSPARENT
+        before = view.hud.task_state(time.monotonic())
+        task.win.event_generate("<Enter>")
         view.hud.tick(view.native.rect, time.monotonic())
-        events = []
-        view.task_control = lambda name, data: events.append((name,data))
-        label.event_generate("<ButtonRelease-1>", x=view.hud.task.width//2, y=12)
-        assert events == [("task.pause", {"task_id":"1", "paused":True})]
-        label.event_generate("<ButtonRelease-1>", x=view.hud.task.width-30, y=12)
+        assert view.hud.task_state(time.monotonic()) == before
+        assert not task.win.bind("<ButtonRelease-1>")
+        assert not task.win.bind("<Button-3>")
+        assert view.chat.active
+        view.stop()
         root.update()
         assert not view.chat.active and view.pet.blocked and not view.pet.queue
         view.hide_reply()

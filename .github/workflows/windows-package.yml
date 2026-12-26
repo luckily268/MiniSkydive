@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "构建成功后发布为最新正式版（仅 luckily268/MiniSkydive 的 main）"
+        description: "构建成功后发布为最新正式版（仅 luckily268/WindowDive 的 main）"
         type: boolean
         required: true
         default: false
@@ -97,7 +97,7 @@ jobs:
   release:
     needs: package
     if: >-
-      github.repository == 'luckily268/MiniSkydive' &&
+      github.repository == 'luckily268/WindowDive' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
        (github.event_name == 'workflow_dispatch' && inputs.publish))

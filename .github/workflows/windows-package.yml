@@ -71,6 +71,10 @@ jobs:
           name: MiniSkydive-KuroCat-renderer-${{ github.run_number }}
           path: windows/kurocat/out
       - run: python -m pytest -q tests/test_release_version.py tests/test_reasoning_modes.py tests/test_task_recovery.py
+      - name: Build Liquid WebView2 panel
+        shell: pwsh
+        run: ./windows/liquid/build.ps1
+      - run: python -m pytest -q tests/test_liquid_panel.py
       - run: python windows/package_windows.py
       - id: version
         shell: pwsh

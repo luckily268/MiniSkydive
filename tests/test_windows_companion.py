@@ -368,7 +368,7 @@ def test_preview_ball_stop_resubmit_and_settings(monkeypatch, tk_host):
     monkeypatch.setattr(socket, "create_connection", lambda *a, **kw: pytest.fail("network"))
     root = tk.Toplevel(tk_host)
     try:
-        demo = Preview(root)
+        demo = Preview(root, classic=True)
         view = demo.view
         view.chat.sound = False
         root.update()
@@ -616,5 +616,78 @@ def test_task_shelf_controls(tk_host):
         view.entry.insert("end", "另一个任务")
         view.submit()
         assert sent.pop() == ("input.text.append", {"text":"另一个任务"})
+    finally:
+        root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows menu")
+def test_liquid_menu_navigation_and_controls(tk_host, monkeypatch):
+    import tkinter as tk
+    from types import SimpleNamespace
+    from windows.companion import Companion
+    from skydive_agent import windows_skills
+    monkeypatch.setattr(windows_skills, "discover", lambda: ([], []))
+    root = tk.Toplevel(tk_host)
+    prefs, sent = [], []
+    try:
+        view = Companion(root, send=sent.append, stop=lambda: None, close=root.destroy,
+                         save_menu=lambda d: prefs.append(d) or True, save_reasoning=lambda k: True,
+                         version="0.3.7")
+
+        def click(x, y):
+            fn = view.hit(SimpleNamespace(x=view.p(x), y=view.p(y)))
+            assert fn, (view.page, x, y)
+            fn()
+            root.update()
+
+        view.receive("connected", True)
+        root.update()
+        view.canvas.event_generate("<Button-3>", x=view.p(29), y=view.p(29))
+        root.update()
+        assert view.tab == "对话" and view.h == 564
+        click(182, 78)
+        assert view.tab == "任务"
+        click(290, 78)
+        assert view.page == "首页"
+        click(65, 78)
+        assert view.tab == "对话"
+        click(336, 29)
+        assert view.tab == ""
+        view.canvas.event_generate("<Button-3>", x=view.p(29), y=view.p(29))
+        root.update()
+        assert view.tab == "对话" and view.placeholder.winfo_ismapped()
+        click(50, 377)
+        assert not view.placeholder.winfo_ismapped()
+        assert view.entry.get() == "框选翻译第一段" and not sent
+        click(240, 26)
+        assert view.page == "模型" and view.fields["model"].winfo_ismapped()
+        view.vars["model"].set("local-model")
+        view.vars["token"].set("preview-only")
+        click(46, 118)
+        for y, name in zip((136, 190, 245, 290, 335, 380, 435, 480, 525), view.PAGE_TITLES):
+            assert view.page == "首页"
+            click(200, y)
+            assert view.page == name
+            click(46, 118)
+        assert view.vars["model"].get() == "local-model"
+        click(200, 435)
+        click(298, 118)
+        click(43, 209)
+        click(290, 264)
+        click(125, 329)
+        assert view.classic and view.page == "外观"
+        click(292, 382)
+        assert not view.classic
+        assert prefs == [{"menu_opacity": 88}, {"menu_motion": False},
+                         {"classic_menu": True}, {"classic_menu": False}]
+        view.layout("对话")
+        assert not view.vars["token"].get() and view.orb_timer is None
+        click(76, 518)
+        assert view.page == "推理"
+        click(214, 334)
+        assert view.reasoning_mode == "deep" and view.tab == "对话"
+        assert view.entry.get() == "框选翻译第一段" and not sent
+        view.layout()
+        assert root.attributes("-alpha") == 1
     finally:
         root.destroy()

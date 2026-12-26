@@ -30,6 +30,14 @@ cp "$ROOT/windows/light_art.py" "$PKG/windows/light_art.py"
 cp "$ROOT/windows/pet_motion.py" "$PKG/windows/pet_motion.py"
 cp "$ROOT/windows/native_pet.py" "$PKG/windows/native_pet.py"
 cp "$ROOT/windows/pet_protocol.py" "$PKG/windows/pet_protocol.py"
+mkdir -p "$PKG/preview" "$PKG/windows/liquid/out"
+cp "$ROOT/preview/liquid.html" "$PKG/preview/"
+cp "$ROOT/windows/liquid_panel.py" "$PKG/windows/"
+cp "$ROOT/windows/liquid/desktop.css" "$ROOT/windows/liquid/desktop.js" "$PKG/windows/liquid/"
+for file in LiquidPanel.exe WebView2Loader.dll Microsoft.Web.WebView2.Core.dll Microsoft.Web.WebView2.WinForms.dll LICENSE.txt; do
+  test -s "$ROOT/windows/liquid/out/$file" || { echo "Missing Windows Liquid build: $file" >&2; exit 1; }
+  cp "$ROOT/windows/liquid/out/$file" "$PKG/windows/liquid/out/$file"
+done
 mkdir -p "$PKG/windows/kurocat/out"
 for file in MiniSkydiveKuro.exe KUROCAT_LICENSE.txt THREE_LICENSE.txt THIRD_PARTY.txt WEB_INPUTS.txt; do
   test -s "$ROOT/windows/kurocat/out/$file" || { echo "Missing Windows KuroCat build: $file" >&2; exit 1; }

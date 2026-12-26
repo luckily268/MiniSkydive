@@ -62,6 +62,12 @@ def build(uv: Path, models: Path) -> None:
             if not (ROOT / asset).is_file() or not (ROOT / asset).stat().st_size:
                 raise RuntimeError(f"Run windows/kurocat/build.ps1 first. Missing {asset}")
             copy(ROOT / asset, pkg / asset)
+        for filename in ("LiquidPanel.exe", "WebView2Loader.dll", "Microsoft.Web.WebView2.Core.dll",
+                         "Microsoft.Web.WebView2.WinForms.dll", "LICENSE.txt"):
+            asset = Path("windows/liquid/out") / filename
+            if not (ROOT / asset).is_file():
+                raise RuntimeError(f"Run windows/liquid/build.ps1 first. Missing {asset}")
+            copy(ROOT / asset, pkg / asset)
         for name in filter(None, tracked):
             if name.startswith("windows/launcher/"):
                 if name.endswith((".go", "go.mod", "go.sum")):
@@ -70,7 +76,8 @@ def build(uv: Path, models: Path) -> None:
                 copy(ROOT / name, pkg / name)
         for name in ("pyproject.toml", "config.toml", "LICENSE", "README.md", "docs/windows.zh-CN.md",
                      "windows/launch_windows.py", "windows/start_windows.bat", "windows/miniskydive_win.py",
-                     "windows/preview.bat", "windows/companion.py", "windows/light_art.py", "windows/layered.py",
+                     "preview/liquid.html", "windows/liquid_panel.py", "windows/liquid/desktop.css",
+                     "windows/liquid/desktop.js", "windows/preview.bat", "windows/companion.py", "windows/light_art.py", "windows/layered.py",
                      "windows/voice_wave.py", "windows/pet_motion.py", "windows/native_pet.py", "windows/pet_protocol.py",
                      "windows/install_windows.bat", "windows/uninstall.ps1", "windows/pet_bubbles.py", "windows/account_usage.py", "src/skydive_agent/agent/planner.py",
                      "src/skydive_agent/agent/tasks.py", "src/skydive_agent/agent/policy.py", "src/skydive_agent/context/layers.py",

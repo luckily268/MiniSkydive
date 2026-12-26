@@ -23,4 +23,8 @@ if not exist "models\silero_vad.onnx" (
     ".venv\Scripts\python.exe" -m pip install --no-deps silero-vad || exit /b 1
 )
 
+if exist "windows\liquid\build.ps1" (
+    powershell.exe -NoProfile -File "windows\liquid\build.ps1"
+    if errorlevel 1 echo [WARN] Liquid build unavailable, using the Tk panel.
+)
 echo [OK] Installation complete! Run windows\start_windows.bat to launch MiniSkydive.

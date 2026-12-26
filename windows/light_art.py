@@ -11,12 +11,62 @@ from PIL import Image, ImageDraw, ImageFilter
 PI = math.pi
 
 
+@lru_cache(maxsize=2)
+def panel_image(width, height):
+    """Cached frosted colour field. Never sample desktop or conversation pixels."""
+    y, x = np.mgrid[0:1:128j, 0:1:112j]
+    top = np.exp(-3 * (x**2 + (y * 1.85)**2))
+    edge = np.exp(-5 * ((x - 1.1)**2 + (y - .75)**2))
+    sheen = np.exp(-16 * (y + x * .52 - .26)**2)
+    rgb = np.stack([9 + 19*top + 10*edge + 5*sheen,
+                    32 + 47*top + 34*edge + 8*sheen,
+                    48 + 42*top + 32*edge + 11*sheen], axis=-1)
+    im = Image.fromarray(rgb.astype("uint8")).resize((width, height), Image.Resampling.BICUBIC)
+    mask = Image.new("L", im.size)
+    radius = round(width * .074)
+    bounds = (1, 1, width-2, height-2)
+    ImageDraw.Draw(mask).rounded_rectangle(bounds, radius, fill=255)
+    ImageDraw.Draw(im).rounded_rectangle(bounds, radius, outline="#609398", width=max(1, width//370))
+    ImageDraw.Draw(im).line((radius, 1, width-radius, 1), fill="#99D6D4")
+    im.putalpha(mask)
+    return im
+
+
 @lru_cache(maxsize=3)
 def _disc(size):
     v = np.linspace(-1.06, 1.06, size, dtype=np.float32)
     x, y = np.meshgrid(v, v)
     r2 = x * x + y * y
     return x, y, np.sqrt(r2), np.sqrt(np.maximum(0, 1 - r2))
+
+
+@lru_cache(maxsize=96)
+def liquid_orb(frame):
+    """Six-second loop with a transparent caustic and tapered side ribbons."""
+    t = 2 * PI * frame / 96
+    size = (480, 204)
+    im = Image.new("RGBA", size)
+    pen = ImageDraw.Draw(im)
+    for i in range(16):
+        pts = []
+        for x in range(-228, 229, 3):
+            y = (1-abs(x)/228)*28*math.sin(x/35+t+i*.078)*math.cos(x/65-t*.55+i*.075)
+            pts.append((240+x, 102+y))
+        pen.line(pts, fill=(92+i*6, 246, 226, 65+i*5))
+    x, y, r, z = _disc(200)
+    a = np.arctan2(y, x)
+    ridge = .74 + .135*np.sin(a*2+t) + .103*np.cos(a*3-t)
+    light = np.exp(-35*(r-ridge)**2) + .6*np.exp(-1100*(r-ridge)**2)
+    rim = np.exp(-450*(r-.93)**2)
+    glint = np.exp(-34*((x+.39)**2 + (y+.55)**2))
+    alpha = np.where(r < .94, 255, 115*np.exp(-45*(r-.94)**2))
+    lower = np.maximum(0, y+.2)
+    rgb = (11+48*light+104*rim+185*glint,
+           72+98*light+134*rim+126*glint+97*lower,
+           106+85*light+96*rim+117*glint+50*lower)
+    disc = Image.fromarray(np.stack((*rgb, alpha), axis=2).clip(0,255).astype("uint8"))
+    im.alpha_composite(disc.resize((150,150)), (165,27))
+    return im
 
 
 def orb_image(size, now):

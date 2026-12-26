@@ -14,20 +14,20 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 if __package__:
-    from .light_art import orb_image
+    from .light_art import orb_image, panel_image, liquid_orb
     from .account_usage import fetch_usage
     from .native_pet import NativePet, PET_MODELS, KEYBOARDS
     from .pet_motion import PetMotion
     from .voice_wave import VoiceWave
 else:
-    from light_art import orb_image
+    from light_art import orb_image, panel_image, liquid_orb
     from account_usage import fetch_usage
     from native_pet import NativePet, PET_MODELS, KEYBOARDS
     from pet_motion import PetMotion
     from voice_wave import VoiceWave
 
-BG, CARD, EDGE = "#121929", "#1E2940", "#344159"
-WHITE, MUTED, AQUA, LILAC, RED = "#F3F6FF", "#A3B1C9", "#62E1C6", "#A6B4FF", "#FF999D"
+BG, CARD, EDGE = "#0D2635", "#193947", "#39606B"
+WHITE, MUTED, AQUA, LILAC, RED = "#F3FEFF", "#B7D1D8", "#8EFFE3", "#A6B4FF", "#FF999D"
 KEY = "#010203"
 FAILURE = "不好意思，我没听清。"
 TASK_ERRORS = {
@@ -228,12 +228,14 @@ class Companion:
         mute=None,
         live=False,
         preview=False,
+        web_panel=False,
         initial=None,
         restart=None,
         mirror=None,
         version="",
         save_appearance=None,
         save_keyboard=None,
+        save_menu=None,
         read_account=None,
         save_reasoning=None,
         task_control=None,
@@ -258,7 +260,24 @@ class Companion:
         self.downloaded = None
         self.checking = False
         self.update_status, self.new_version = "", None
-        self.page = "模型"
+        self.classic = (initial or {}).get("classic_menu", False)
+        self.page = "模型" if self.classic else "首页"
+        self.save_menu = save_menu
+        self.motion = (initial or {}).get("menu_motion", True)
+        self.opacity = (initial or {}).get("menu_opacity", 96)
+        if self.opacity not in (88, 96, 100):
+            self.opacity = 96
+        self.glass_tint = (initial or {}).get("glass_tint", 0)
+        self.glass_opacity = (initial or {}).get("glass_opacity", 72)
+        self.web_draft = ""
+        self.panel_photo = None
+        self.nav_timer = None
+        self.nav_x = None
+        self.chat_start = None
+        self.preview_skills = {}
+        self.usage_visible = False
+        self.clear_pending = False
+        self.mode_shortcut = False
         self.skills, self.skill_errors, self.skill_page = [], [], 0
         self.skill_installing = None
         self.tip, self.saving = "", False
@@ -284,6 +303,8 @@ class Companion:
         self.hearing = False
         self.side = "left"
         self.preview = preview
+        self.web_panel = web_panel and sys.platform == "win32"
+        self.liquid = None
         self.ready = preview
         self.chat = Conversation()
         self.chat.sound = (initial or {}).get("completion_sound", True)
@@ -292,7 +313,7 @@ class Companion:
         self.tab, self.selected = "", None
         self.scale = min(3.0, max(1.0, root.winfo_fpixels("1i") / 96))
         self.sw, self.sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        self.scale = min(self.scale, self.sw / 388, self.sh / 510)
+        self.scale = min(self.scale, self.sw / 388, self.sh / 644)
         self.anchor = self.sw - self.p(22), self.sh - self.p(66)
         root.overrideredirect(True)
         root.attributes("-topmost", True)
@@ -308,6 +329,7 @@ class Companion:
                     size=-self.p(size),
                     weight="bold" if bold else "normal",
                 )
+        self.symbol_font = tkfont.Font(root=root, family="Segoe MDL2 Assets", size=-self.p(16))
         self.canvas = tk.Canvas(root, bg=KEY, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self.body = tk.Text(
@@ -341,6 +363,12 @@ class Companion:
             root, bg=CARD, fg=WHITE, insertbackground=AQUA, relief="flat", font=self.fonts[14, False], bd=0
         )
         self.entry.bind("<Return>", self.submit)
+        self.entry_text = tk.StringVar(root)
+        self.entry.configure(textvariable=self.entry_text)
+        self.placeholder = tk.Label(root, text="输入你的要求…", fg=MUTED, bg=CARD,
+                                    font=self.fonts[14, False], bd=0)
+        self.placeholder.bind("<Button-1>", lambda _: self.entry.focus_set())
+        self.entry_text.trace_add("write", self.sync_placeholder)
         self.vars = {
             k: tk.StringVar(root, value=v)
             for k, v in {
@@ -379,8 +407,9 @@ class Companion:
         self.canvas.bind("<B1-Motion>", self.drag)
         self.canvas.bind("<ButtonRelease-1>", self.release)
         self.canvas.bind("<Motion>", self.hover)
+        self.canvas.bind("<Leave>", lambda _event: self.canvas.delete("hover"))
         self.canvas.bind("<Enter>", self.recall)
-        self.canvas.bind("<Button-3>", lambda _e: self.open_panel())
+        self.canvas.bind("<Button-3>", lambda _event: self.open_panel())
         self.wave = VoiceWave(
             root, self.scale, self.close_wave, self.open_panel, self.stop, self.restore_orb, preview=preview
         )
@@ -411,7 +440,9 @@ class Companion:
         self.bubbles.finish(time.monotonic())
         self.appearance = "orb"
         self.tip = ""
-        if key != "orb":
+        if key != "orb" and self.preview:
+            self.tip = "界面预览不启动桌宠进程"
+        elif key != "orb":
             self.native = NativePet.launch(key) if self.keyboard == "65" else NativePet.launch(key, self.keyboard)
             if self.native:
                 self.appearance = key
@@ -449,7 +480,8 @@ class Companion:
                 self.button(18 + i % 4 * 84, top + i // 4 * 43, 79, 37, label,
                             lambda k=key, fn=select: fn(k), BG if chosen else WHITE,
                             AQUA if chosen else CARD)
-        self.text(19, 386, self.tip or "键盘配列应用于所有桌宠角色", MUTED, 12, limit=330)
+        self.text(19, 386, self.tip or "键盘配列应用于所有桌宠角色", MUTED, 12,
+                  limit=210 if self.classic else 330)
 
     def refresh_usage(self):
         if not self.read_account or self.usage_pending or time.monotonic() < self.usage_next:
@@ -471,7 +503,9 @@ class Companion:
                 return
             self.usage_pending = False
             self.usage_next = time.monotonic() + 30
-            if self.tab == "对话":
+            if self.liquid:
+                self.liquid.dirty = True
+            elif self.tab == "对话" and (self.classic or self.usage_visible):
                 self.draw_usage()
             self.root.after(30050, self.refresh_if_open)
 
@@ -479,7 +513,7 @@ class Companion:
         self.root.after(100, poll)
 
     def refresh_if_open(self):
-        if self.tab == "对话":
+        if self.tab == "对话" and (self.classic or self.usage_visible):
             self.refresh_usage()
 
     def draw_usage(self):
@@ -495,6 +529,8 @@ class Companion:
             self.canvas.addtag_withtag("usage", item)
 
     def _close_native(self, event):
+        if event.widget is self.root and self.liquid:
+            self.liquid.close()
         if event.widget is self.root and self.native:
             self.native.close()
 
@@ -582,6 +618,8 @@ class Companion:
     def open_panel(self):
         if not self.tab:
             self.layout("对话")
+        if self.liquid:
+            return
         self.root.deiconify()
         self.root.lift()
 
@@ -594,10 +632,10 @@ class Companion:
         self.draw()
 
     def show_updates(self):
-        self.page = "通用"
-        self.layout("设置")
-        self.root.deiconify()
-        self.root.lift()
+        self.open_setting("通用")
+        if not self.liquid:
+            self.root.deiconify()
+            self.root.lift()
         if not self.downloaded:
             self.check_updates()
 
@@ -667,7 +705,20 @@ class Companion:
                 self.root.deiconify()
                 self.root.lift()
 
-    def layout(self, tab=""):
+    def open_setting(self, page):
+        self.layout("设置", page=page)
+
+    def quick_reasoning(self):
+        self.open_setting("推理")
+        self.mode_shortcut = True
+        self.tip = ""
+        self.draw()
+
+    def layout(self, tab="", *, page=None):
+        self.mode_shortcut = False
+        if tab == "设置":
+            self.page = page or ("模型" if self.classic else "首页")
+            self.clear_pending = False
         if self.tab == "设置" and tab != self.tab:
             self.vars["token"].set("")
             self.vars["asr_api_key"].set("")
@@ -686,8 +737,34 @@ class Companion:
             self.show_reply = False
         self.tab = tab
         self.selected = None
+        if tab and self.web_panel and not self.classic:
+            if self.liquid is None:
+                try:
+                    if __package__:
+                        from .liquid_panel import LiquidPanel
+                    else:
+                        from liquid_panel import LiquidPanel
+                    self.liquid = LiquidPanel(self)
+                except (ImportError, OSError) as exc:
+                    print("[Liquid] Native fallback:", type(exc).__name__)
+                    self.web_panel = False
+            if self.liquid:
+                self.liquid.route = [tab, self.page if tab == "设置" else ""]
+                self.root.withdraw()
+                self.draw()
+                return
+        if self.liquid:
+            self.liquid.close()
+            self.liquid = None
+            if tab or not (self.live or self.wave.moving or (self.native and self.native.ready)):
+                self.root.deiconify()
+        if sys.platform == "win32":
+            self.root.attributes("-alpha", self.opacity/100 if tab and not self.classic else 1.0)
         self.resize()
-        self.draw()
+        if tab == "设置" and self.page == "技能":
+            self.reload_skills()
+        else:
+            self.draw()
         if tab in ("对话", "任务"):
             self.entry.focus_set()
 
@@ -701,7 +778,7 @@ class Companion:
 
     def resize(self):
         if self.tab:
-            self.w, self.h = 368, 430
+            self.w, self.h = 368, 430 if self.classic else 564
         else:
             if hasattr(self, "w") and self.w != 368:
                 self.anchor = self.orb_location()
@@ -726,7 +803,14 @@ class Companion:
         return None
 
     def hover(self, e):
-        self.canvas.configure(cursor="hand2" if self.hit(e) else ("fleur" if e.y < self.p(52) else "arrow"))
+        callback = self.hit(e)
+        self.canvas.configure(cursor="hand2" if callback else ("fleur" if e.y < self.p(52) else "arrow"))
+        self.canvas.delete("hover")
+        if not self.classic and self.tab and callback:
+            for x, y, w, h, fn in reversed(self.targets):
+                if callback is fn:
+                    self.box(x, y, w, h, "", min(h/2, 16), "#79C4BF", tags="hover")
+                    break
 
     def recall(self, _event):
         if not self.tab and not self.hearing and self.w == 58 and (self.chat.turns or self.chat.notice):
@@ -763,8 +847,16 @@ class Companion:
     def escape(self, _event=None):
         if self.chat.active:
             self.stop()
+        elif not self.classic and self.tab == "设置" and self.page != "首页":
+            self.settings_back()
         else:
             self.layout()
+
+    def settings_back(self):
+        if self.mode_shortcut:
+            self.layout("对话")
+        else:
+            self.choose("page", "外观" if self.page == "面板" else "首页")
 
     def submit(self, _event=None):
         text = self.entry.get().strip()
@@ -821,6 +913,8 @@ class Companion:
                 self.draw()
 
     def receive(self, kind, value):
+        if self.liquid and kind != "level":
+            self.liquid.dirty = True
         if kind == "task.shelf":
             previous = self.saved_tasks
             self.saved_tasks, self.queued_tasks = value["saved"], value["queue"]
@@ -845,8 +939,9 @@ class Companion:
             self.plan = value
             if value.get("code"):
                 self.layout("任务")
-                self.root.deiconify()
-                self.root.lift()
+                if not self.liquid:
+                    self.root.deiconify()
+                    self.root.lift()
             else:
                 self.draw()
             return
@@ -969,7 +1064,7 @@ class Companion:
             self.resize()
             self.draw()
 
-    def box(self, x, y, w, h, color, r=10, border=""):
+    def box(self, x, y, w, h, color, r=10, border="", tags=()):
         a, b = x + w, y + h
         pts = (
             x + r,
@@ -997,9 +1092,15 @@ class Companion:
             x,
             y,
         )
+        if not self.classic:
+            r = min(r, h/2, w/2)
+            pts = [v for cx, cy, start in ((a-r, y+r, -90), (a-r, b-r, 0),
+                                           (x+r, b-r, 90), (x+r, y+r, 180))
+                   for degree in range(start, start+91, 10)
+                   for v in (cx+r*math.cos(math.radians(degree)), cy+r*math.sin(math.radians(degree)))]
         self.canvas.create_polygon(
             *map(self.p, pts),
-            smooth=True,
+            smooth=self.classic, tags=tags,
             splinesteps=18,
             fill=color,
             outline=border,
@@ -1060,9 +1161,17 @@ class Companion:
             )
 
     def button(self, x, y, w, h, title, fn, color=WHITE, bg=CARD):
-        self.box(x, y, w, h, bg, min(10, h // 2))
+        self.box(x, y, w, h, bg, min(10, h // 2) if self.classic else h/2,
+                 EDGE if not self.classic and bg == CARD else "")
         self.text(x + w / 2, y + h / 2, title, color, 13, True, "center")
         self.targets.append((x, y, w, h, fn))
+
+    def sync_placeholder(self, *_):
+        if not self.classic and self.tab == "对话" and not self.entry_text.get():
+            self.placeholder.place(x=self.p(34), y=self.p(479), anchor="w")
+            self.placeholder.lift()
+        else:
+            self.placeholder.place_forget()
 
     def draw(self):
         c, p = self.canvas, self.p
@@ -1078,12 +1187,21 @@ class Companion:
             rect = self.native.rect if self.native and self.native.ready and not self.tab else None
             message = stage if busy else (latest if self.show_reply else "")
             self.wave.pet_notice(rect, message if busy and not self.bubbles.items else "", busy)
+        if self.liquid:
+            self.liquid.dirty = True
+            return
         if not self.tab and self.native and self.native.ready:
             self.root.withdraw()
             return
         if not self.tab and (self.live or self.wave.moving):
             return
+        if self.nav_timer is not None:
+            self.root.after_cancel(self.nav_timer)
+            self.nav_timer = None
+        if not self.tab or self.classic:
+            self.nav_x = None
         c.delete("all")
+        self.sync_placeholder()
         self.targets = []
         for control in self.fields.values():
             control.place_forget()
@@ -1104,7 +1222,23 @@ class Companion:
                 if busy:
                     self.button(x + 161, 12, 45, 34, "停止", self.stop, RED, "#402836")
             return
-        self.box(1, 1, self.w - 2, self.h - 2, BG, 21, EDGE)
+        if self.classic:
+            self.box(1, 1, self.w - 2, self.h - 2, BG, 21, EDGE)
+        else:
+            from PIL import ImageTk
+            if self.panel_photo is None or self.panel_photo.height() != p(self.h):
+                self.panel_photo = ImageTk.PhotoImage(panel_image(p(self.w), p(self.h)), master=self.root)
+            c.create_image(0, 0, anchor="nw", image=self.panel_photo)
+        if not self.classic:
+            self.liquid_header(busy)
+            if self.tab == "对话":
+                self.liquid_chat(busy, stage)
+                return
+        else:
+            self.classic_header(busy)
+        self.draw_content(busy, stage, color)
+
+    def classic_header(self, busy):
         self.logo(17, 15)
         self.text(58, 27, "MiniSkydive", WHITE, 16, True)
         status = (
@@ -1134,21 +1268,27 @@ class Companion:
         elif self.update_callback and not self.preview:
             self.button(244, 56, 108, 29, "发现新版本" if self.new_version else "检查更新",
                         self.show_updates, AQUA if self.new_version else LILAC)
+
+    def draw_content(self, busy, stage, color):
+        p = self.p
         if self.tab == "任务":
-            self.body.place(x=p(20), y=p(108), width=p(328), height=p(232))
+            self.body.place(x=p(20), y=p(108), width=p(328), height=p(self.h-198))
             self.fill_body()
             self.entry.place_forget()
+            if not self.classic and busy and self.task_control and self.plan.get("steps") and not self.plan.get("code"):
+                self.button(285, self.h-90, 65, 27, "暂存", lambda: self.task_control(
+                    "task.checkpoint", {"task_id": self.plan["task_id"]}), AQUA)
             if busy and self.plan.get("code"):
-                self.text(19, 357, "语音说「授权 " + " ".join(self.plan["code"]) + "」或「拒绝」", AQUA, 13)
-                self.button(18, 378, 155, 34, "拒绝", lambda: self.reply_permission(False), RED)
-                self.button(184, 378, 166, 34, "仅允许本次", lambda: self.reply_permission(True), BG, AQUA)
+                self.text(19, self.h-73, "语音说「授权 " + " ".join(self.plan["code"]) + "」或「拒绝」", AQUA, 13)
+                self.button(18, self.h-52, 155, 34, "拒绝", lambda: self.reply_permission(False), RED)
+                self.button(184, self.h-52, 166, 34, "仅允许本次", lambda: self.reply_permission(True), BG, AQUA)
             elif busy and self.plan.get("steps"):
-                self.text(19, 354, "补充要求后将重新核对已有结果", MUTED, 12)
-                self.box(15, 374, 338, 42, CARD, 13, EDGE)
-                self.entry.place(x=p(25), y=p(381), width=p(218), height=p(28))
-                self.button(250, 379, 96, 32, "补充要求", self.submit, BG, AQUA)
+                self.text(19, self.h-76, "补充要求后将重新核对已有结果", MUTED, 12)
+                self.box(15, self.h-56, 338, 42, CARD, 13, EDGE)
+                self.entry.place(x=p(25), y=p(self.h-49), width=p(218), height=p(28))
+                self.button(250, self.h-51, 96, 32, "补充要求", self.submit, BG, AQUA)
             else:
-                self.button(18, 378, 332, 34, "返回对话", lambda: self.layout("对话"), AQUA)
+                self.button(18, self.h-52, 332, 34, "返回对话", lambda: self.layout("对话"), AQUA)
             return
         if self.tab == "设置":
             self.body.place_forget()
@@ -1159,15 +1299,15 @@ class Companion:
         if chat:
             self.draw_usage()
             self.refresh_usage()
-        self.body.place(x=p(20), y=p(165 if chat else 108), width=p(328), height=p(171 if chat else 260))
+        self.body.place(x=p(20), y=p(165 if chat else 108), width=p(328), height=p(171 if chat else self.h-170))
         self.fill_body()
         if self.tab == "历史":
             self.entry.place_forget()
             if self.selected:
-                self.button(18, 381, 84, 32, "返回列表", self.back, MUTED)
-                self.button(234, 381, 116, 32, "填入对话框", self.reuse, BG, AQUA)
+                self.button(18, self.h-49, 84, 32, "返回列表", self.back, MUTED)
+                self.button(234, self.h-49, 116, 32, "填入对话框", self.reuse, BG, AQUA)
             else:
-                self.text(20, 398, "仅保留本次打开后的最近 50 轮", MUTED, 12)
+                self.text(20, self.h-32, "仅保留本次打开后的最近 50 轮", MUTED, 12)
             return
         if self.hearing:
             self.text(20, 353, "正在听", AQUA, 13, True)
@@ -1188,6 +1328,149 @@ class Companion:
         else:
             self.button(280, 379, 67, 32, "发送", self.submit, BG, AQUA)
 
+    def symbol(self, x, y, glyph, color=AQUA):
+        self.canvas.create_text(self.p(x), self.p(y), text=glyph, font=self.symbol_font, fill=color)
+
+    def liquid_header(self, busy):
+        p, c = self.p, self.canvas
+        stroke = dict(fill=AQUA, width=max(1, p(1.6)))
+        c.create_arc(p(20), p(18), p(44), p(41), start=0, extent=180,
+                     style="arc", outline=AQUA, width=stroke["width"])
+        for x in (20, 28, 36, 44):
+            c.create_line(p(x), p(29), p(32), p(42), **stroke)
+        c.create_line(p(20), p(29), p(44), p(29), **stroke)
+        c.create_line(p(28), p(29), p(32), p(10), p(36), p(29), smooth=True, **stroke)
+        self.text(55, 30, "MiniSkydive", WHITE, 16, True)
+        if self.ready and self.mute and (self.standby or self.live):
+            self.button(171, 14, 112, 31, "待机 · 关麦" if self.standby else "语音 · 关麦", self.mute, RED)
+        else:
+            name = {"deepseek": "视觉 HTTP", "openai_realtime": "OpenAI",
+                    "gemini_live": "Gemini"}.get(self.vars["dialect"].get(), "模型")
+            if self.vars["url"].get().startswith("https://api.deepseek.com"):
+                name = "DeepSeek"
+            self.button(174, 14, 107, 31, name + "  ⌄", lambda: self.open_setting("模型"), AQUA)
+        if busy:
+            self.button(284, 14, 37, 31, "停止", self.stop, RED)
+        else:
+            self.text(301, 29, "＋", WHITE, 18, False, "center")
+            self.targets.append((284, 12, 35, 34, self.new_view))
+        self.text(336, 29, "—", MUTED, 16, False, "center")
+        self.targets.append((320, 12, 34, 34, self.layout))
+        self.box(16, 57, 336, 42, "#0B2838", 21, EDGE)
+        target = {"任务": 132, "设置": 244}.get(self.tab, 20)
+        start = self.nav_x if self.motion and self.nav_x is not None else target
+        self.box(start, 61, 104, 34, "#28525C", 17, "#649E9E", tags="slider")
+        self.nav_x = start
+        if start != target:
+            begin = time.monotonic()
+
+            def slide():
+                t = min(1, (time.monotonic()-begin)/.22)
+                left = target + (start-target)*(1-t)**3
+                c.move("slider", p(left)-p(self.nav_x), 0)
+                self.nav_x = left
+                self.nav_timer = self.root.after(16, slide) if t < 1 else None
+
+            slide()
+        for i, (name, symbol) in enumerate((("对话", "\ue8bd"), ("任务", "\ue9d5"), ("设置", "\ue713"))):
+            x = 16 + 112*i
+            active = self.tab == name or (self.tab == "历史" and i == 0)
+            self.symbol(x+37, 78, symbol, AQUA if active else MUTED)
+            self.text(x+68, 78, name, AQUA if active else MUTED, 14, active, "center")
+            if (i == 1 and (busy or self.saved_tasks or self.queued_tasks)) or (i == 2 and self.new_version):
+                c.create_oval(p(x+90), p(69), p(x+96), p(75), fill=AQUA, outline="")
+            self.targets.append((x, 57, 112, 42, lambda n=name: self.layout(n)))
+
+    def new_view(self):
+        # Keep the transcript accessible in History even when its 50-turn buffer rotates.
+        self.chat_start = self.chat.turns[-1] if self.chat.turns else None
+        self.entry.delete(0, "end")
+        self.chat.notice = ""
+        self.web_draft = ""
+        self.usage_visible = False
+        self.layout("对话")
+
+    def visible_turns(self):
+        rows = self.chat.turns
+        if self.chat_start is not None:
+            for i, turn in enumerate(rows):
+                if turn is self.chat_start:
+                    return rows[i+1:]
+            self.chat_start = None
+        return rows
+
+    def toggle_usage(self):
+        self.usage_visible = not self.usage_visible
+        self.draw()
+
+    def liquid_chat(self, busy, stage):
+        p = self.p
+        if self.usage_visible:
+            self.draw_usage()
+            self.refresh_usage()
+        top = 168 if self.usage_visible else 112
+        if not (self.visible_turns() or self.chat.notice or busy):
+            self.body.place_forget()
+            self.draw_welcome()
+        else:
+            self.box(16, top, 336, 411-top, BG, 18, EDGE)
+            self.body.place(x=p(28), y=p(top+10), width=p(312), height=p(390-top))
+            self.fill_body()
+        label = "离线预览" if self.preview else ("未连接" if not self.ready else "已连接")
+        self.text(23, 431, stage if busy else label, AQUA if self.ready else RED, 12, limit=137)
+        self.button(175, 417, 90, 28, "收起用量" if self.usage_visible else "账户用量", self.toggle_usage, MUTED)
+        self.button(271, 417, 76, 28, "历史", lambda: self.layout("历史"), MUTED)
+        self.box(16, 455, 336, 94, CARD, 23, "#51808A")
+        self.entry.place(x=p(31), y=p(466), width=p(302), height=p(26))
+        self.button(28, 502, 119, 33, "✧  "+self.mode_name()+"模式  ⌄", self.quick_reasoning, AQUA, BG)
+        if self.live:
+            self.button(234, 502, 57, 33, "收起", self.close_wave, MUTED, BG)
+        elif self.microphone or self.preview:
+            self.symbol(267, 519, "\ue720", WHITE)
+            self.targets.append((247, 501, 40, 35, self.start_voice))
+        if busy and not self.task_control:
+            self.button(294, 501, 46, 35, "停止", self.stop, RED, BG)
+        else:
+            self.button(302 if not busy else 294, 501, 35 if not busy else 46, 35,
+                        "排队" if busy else "↑", self.submit, BG, AQUA)
+
+    def start_voice(self):
+        if self.live:
+            self.close_wave()
+            return
+        if self.ready:
+            self.layout()
+        self.open_mic()
+
+    def draw_welcome(self):
+        from PIL import ImageTk
+        p = self.p
+        item = self.canvas.create_image(p(184), p(223))
+
+        def pulse():
+            self.orb_timer = None
+            frame = liquid_orb(int(time.monotonic()*16) % 96 if self.motion else 0)
+            self.welcome_photo = ImageTk.PhotoImage(frame.resize((p(320), p(136))), master=self.root)
+            self.canvas.itemconfigure(item, image=self.welcome_photo)
+            if self.motion:
+                self.orb_timer = self.root.after(63, pulse)
+
+        pulse()
+        if self.microphone or self.preview:
+            self.targets.append((133, 172, 102, 102, self.start_voice))
+        self.text(184, 306, "今天想做点什么？", WHITE, 18, True, "center")
+        self.text(184, 335, "告诉我你的想法，或直接交给我操作", MUTED, 13, False, "center")
+        for i, (label, prompt) in enumerate((("翻译屏幕", "框选翻译第一段"),
+                                             ("整理文件", "整理下载文件夹，先列出计划"),
+                                             ("总结网页", "总结当前网页的主要内容"))):
+            self.button(25 + i*108, 362, 102, 34, label, lambda s=prompt: self.fill_prompt(s), WHITE)
+
+    def fill_prompt(self, text):
+        if self.entry.get():
+            self.entry.insert("end", " ")
+        self.entry.insert("end", text)
+        self.entry.focus_set()
+
     def set_config(self, data):
         if data.get("url") == "http://127.0.0.1:8000/v1" and data.get("model") == "your-vision-model":
             data = dict(data, url="https://api.deepseek.com", model="deepseek-flash")
@@ -1201,6 +1484,7 @@ class Companion:
         self.tip = ""
         if key == "page":
             self.page = value
+            self.clear_pending = False
             if value == "技能":
                 self.reload_skills()
                 return
@@ -1284,6 +1568,9 @@ class Companion:
                 and self.vars["dialect"].get() not in ("openai_realtime", "gemini_live"))
 
     def reload_skills(self):
+        if self.preview:
+            self.draw()
+            return
         from skydive_agent.windows_skills import discover
         self.skills, self.skill_errors = discover()
         self.skill_page = min(self.skill_page, max(0, (len(self.skills) - 1) // 3))
@@ -1387,6 +1674,14 @@ class Companion:
         self.reload_skills()
 
     def draw_skills(self):
+        if self.preview:
+            self.text(18, 168, "仅模拟开关，不安装或运行技能", MUTED, 12)
+            for i, name in enumerate(("高精度 OCR", "屏幕区域标注", "英文段落框选翻译", "摄像头手势", "多虚拟鼠标", "剪贴板助手")):
+                def toggle(n=name):
+                    self.preview_skills[n] = not self.preview_skills.get(n)
+                    self.draw()
+                self.button(18, 192+49*i, 332, 40, name + ("   已启用" if self.preview_skills.get(name) else "   已关闭"), toggle)
+            return
         from skydive_agent.windows_skills import bundled
         def move(delta):
             self.skill_page += delta
@@ -1424,6 +1719,9 @@ class Companion:
         if self.save_reasoning and self.save_reasoning(key):
             self.reasoning_mode = key
             self.tip = ""
+            if self.mode_shortcut:
+                self.layout("对话")
+                return
         else:
             self.tip = "保存失败"
         self.draw()
@@ -1439,14 +1737,132 @@ class Companion:
         )):
             y = 172 + 47*i
             active = key == self.reasoning_mode
-            self.box(18, y, 332, 44, "#203F49" if active else CARD, 10)
+            self.box(18, y, 332, 44, "#20515B" if active else CARD, 13, AQUA if active else EDGE)
             self.box(25, y+7, 61, 32, BG, 10)
             self.text(55.5, y+23, name, AQUA if active else LILAC, 13, True, "center")
             self.targets.append((18, y, 332, 44, lambda k=key: self.choose_reasoning(k)))
             self.text(94, y+23, detail, WHITE if active else MUTED, 12, limit=248)
 
+    PAGE_TITLES = {
+        "模型": "模型配置", "推理": "推理模式", "语音与控制": "语音与控制",
+        "画面": "屏幕与画面", "技能": "MCP 技能", "记忆": "记忆管理",
+        "外观": "外观与桌宠", "通用": "通用设置", "关于": "关于 MiniSkydive",
+    }
+
+    def mode_name(self):
+        return {"speed": "极速", "standard": "标准", "deep": "深度",
+                "autonomous": "自主"}.get(self.reasoning_mode, "自动")
+
+    def draw_settings_home(self):
+        values = {
+            "模型": self.vars["model"].get() or "未配置",
+            "推理": self.mode_name(),
+            "语音与控制": "本地识别" if self.vars["asr_mode"].get() == "local" else "远程识别",
+            "画面": self.vars["capture_max_edge"].get() + " px",
+            "技能": "管理技能",
+            "记忆": f"{len(self.chat.turns)} 轮对话",
+            "外观": PET_MODELS.get(self.appearance, ("悬浮球",))[0],
+            "通用": "有新版本" if self.new_version else "声音与更新",
+            "关于": "v" + self.version if self.version else "本地开发版",
+        }
+        icons = ("\ue950", "\ue945", "\ue720", "\ue7f4", "\ue74c", "\ue81c", "\ue790", "\ue713", "\ue946")
+        y = 112
+        for i, (key, title) in enumerate(self.PAGE_TITLES.items()):
+            h = 54 if not i else 42
+            if i in (2, 6):
+                y += 10
+            self.box(16, y, 336, h, "#21525C" if not i else CARD, 12, "#568D93" if not i else "")
+            self.symbol(40, y+h/2, icons[i])
+            self.text(63, y+h/2, title, WHITE, 13, True)
+            self.text(315, y+h/2, values[key], AQUA if i < 2 else MUTED, 12, False, "e", limit=150)
+            self.text(334, y+h/2, "›", AQUA, 16, False, "center")
+            self.targets.append((16, y, 336, h, lambda k=key: self.choose("page", k)))
+            y += h+3
+
+    def draw_memory(self):
+        self.text(20, 162, "本次打开后的对话", WHITE, 14, True)
+        self.button(18, 182, 332, 36, f"查看历史记录（{len(self.chat.turns)} 轮）",
+                    lambda: self.layout("历史"), AQUA)
+        if self.chat.active:
+            self.text(20, 244, "请等待当前任务结束后再清空列表。", MUTED, 12)
+        elif self.chat.turns:
+            self.button(18, 226, 332, 36, "再次点击确认清空" if self.clear_pending else "清空本次对话列表",
+                        self.clear_conversations, RED)
+        self.text(20, 281, "清空列表不会删除后台记忆和任务记录。", MUTED, 12)
+        self.text(20, 315, "任务恢复", WHITE, 14, True)
+        self.text(20, 339, "未完成任务最多保留 7 天，确认后才继续执行。", MUTED, 12)
+        self.button(18, 365, 332, 36, f"管理待恢复任务（{len(self.saved_tasks)} 项）",
+                    lambda: self.layout("任务"), AQUA)
+
+    def clear_conversations(self):
+        if self.chat.active:
+            return
+        if self.clear_pending:
+            self.chat_start = None
+            self.chat.turns.clear()
+            self.chat.notice = ""
+            self.selected = None
+        self.clear_pending = not self.clear_pending
+        self.draw()
+
+    @staticmethod
+    def open_repository():
+        import webbrowser
+        webbrowser.open("https://github.com/luckily268/MiniSkydive")
+
+    def menu_option(self, key, value):
+        if self.save_menu and not self.save_menu({key: value}):
+            self.tip = "保存失败，请检查配置文件"
+            self.draw()
+            return
+        self.tip = ""
+        if key == "classic_menu":
+            self.classic = value
+            self.layout("设置", page="外观")
+        elif key == "menu_motion":
+            self.motion = value
+        elif key == "menu_opacity":
+            self.opacity = value
+            self.root.attributes("-alpha", value/100)
+        self.draw()
+
+    def draw_material(self):
+        self.text(19, 171, "面板透明度", WHITE, 14, True)
+        for i, (value, name) in enumerate(((88, "通透"), (96, "柔和"), (100, "不透明"))):
+            self.button(18+i*112, 191, 108, 34, name,
+                        lambda n=value: self.menu_option("menu_opacity", n),
+                        BG if self.opacity == value else WHITE, AQUA if self.opacity == value else CARD)
+        self.text(19, 265, "对话首页光球动画", WHITE, 14)
+        self.button(246, 248, 104, 34, "已开启" if self.motion else "已关闭",
+                    lambda: self.menu_option("menu_motion", not self.motion), AQUA)
+        self.button(18, 312, 332, 38, "切换到经典菜单", lambda: self.menu_option("classic_menu", True), WHITE)
+        self.text(19, 381, self.tip or "可在「外观」切换回新版菜单。", MUTED, 12)
+
     def draw_settings(self):
-        if self.preview:
+        if not self.classic:
+            if self.page == "面板":
+                self.button(18, 105, 72, 30, "‹  返回", lambda: self.choose("page", "外观"), AQUA)
+                self.text(184, 120, "菜单外观", WHITE, 15, True, "center")
+                self.draw_material()
+                return
+            if self.page == "首页":
+                self.draw_settings_home()
+                return
+            self.button(18, 105, 72, 30, "‹  返回", self.settings_back, AQUA)
+            self.text(184, 120, self.PAGE_TITLES[self.page], WHITE, 15, True, "center")
+            if self.page == "记忆":
+                self.draw_memory()
+                return
+            if self.page == "关于":
+                self.text(184, 193, "MiniSkydive", WHITE, 18, True, "center")
+                self.text(184, 223, "v" + self.version if self.version else "本地开发版", AQUA, 14, False, "center")
+                if self.preview:
+                    self.text(184, 278, "离线预览不访问网络", MUTED, 13, False, "center")
+                    return
+                self.button(18, 262, 332, 37, "检查更新", self.show_updates, AQUA)
+                self.button(18, 311, 332, 37, "打开 GitHub 项目主页", self.open_repository, WHITE)
+                return
+        elif self.preview:
             self.options(105, "page", [(n, n) for n in ("模型", "语音与控制", "画面", "通用")])
         else:
             x = 18
@@ -1460,6 +1876,10 @@ class Companion:
             return
         if self.page == "外观":
             self.draw_appearance()
+            if self.classic:
+                self.button(236, 369, 114, 32, "新版菜单", lambda: self.menu_option("classic_menu", False), AQUA)
+            else:
+                self.button(257, 105, 93, 30, "菜单外观", lambda: self.choose("page", "面板"), AQUA)
             return
         if self.page == "技能":
             self.draw_skills()
@@ -1632,7 +2052,7 @@ class Companion:
                 if self.preview:
                     line("试试「整理今天的待办」", "ai", "space")
                     line("仅演示交互，不会操作你的电脑。", "detail")
-            for t in [self.selected] if self.selected else self.chat.turns[-8:]:
+            for t in [self.selected] if self.selected else self.visible_turns()[-8:]:
                 line(f"你   {t.stamp}", "user", "gap")
                 line(t.prompt, "usertext", "space")
                 if t.actions:
@@ -1657,10 +2077,11 @@ class Companion:
 class Preview:
     """Scripted UI events only. No backend, credentials, screen or input devices."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, classic=False, web_panel=False):
         self.root = root
         self.pending = []
-        self.view = Companion(root, send=self.submit, stop=self.stop, close=root.destroy, preview=True)
+        self.view = Companion(root, send=self.submit, stop=self.stop, close=root.destroy, preview=True,
+                              initial={"classic_menu": classic}, web_panel=web_panel, save_reasoning=lambda _: True)
 
     def submit(self, text):
         failed = text in ("失败", "没听清", "错误")
@@ -1723,5 +2144,7 @@ def preview_root():
 
 if __name__ == "__main__":
     window = preview_root()
-    Preview(window)
+    demo = Preview(window, classic="--classic" in sys.argv, web_panel=True)
+    if "--panel" in sys.argv:
+        demo.view.open_panel()
     window.mainloop()

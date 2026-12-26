@@ -403,9 +403,10 @@ class MiniSkydiveWindowsClient:
             else:
                 from companion import Companion
             self.panel = Companion(
-                self.root, send=self._send_text,
+                self.root, send=self._send_text, web_panel=True,
                 save_reasoning=self._save_reasoning,
                 read_account=_load_saved_win_settings,
+                save_menu=_save_win_settings,
                 save_keyboard=lambda key: _save_win_settings({"keyboard": key}),
                 save_appearance=lambda key: _save_win_settings({"appearance": key}),
                 task_control=lambda kind, data: self._post_net("json", {"type": kind, "data": data}),
@@ -1426,8 +1427,9 @@ class MiniSkydiveWindowsClient:
                     self.panel.show_updates()
                 else:
                     self.panel.layout(payload)
-                    self.root.deiconify()
-                    self.root.lift()
+                    if not self.panel.liquid:
+                        self.root.deiconify()
+                        self.root.lift()
             elif kind == "mic_failed":
                 self._mute_mic()
                 self._show_caption("麦克风不可用，请检查设备和 Windows 麦克风权限。")

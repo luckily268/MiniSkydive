@@ -1,0 +1,35 @@
+/* Native desktop contains only the glass surface, never the demo wallpaper. */
+html,body{background:transparent;overflow:hidden}
+#lake,#tools,#bubble{display:none!important}
+#panel{width:100vw;height:100dvh;border-radius:34px;background:
+ radial-gradient(ellipse at 3% 5%,#99ffff26,transparent 55%),
+ radial-gradient(ellipse at 94% 94%,#48ffcd16,transparent 60%),
+ linear-gradient(150deg,#34576666,#102e4422 58%,#1b485544),rgb(6 33 50 / var(--glass,72%));
+ animation:none;visibility:hidden}
+#panel.ready{visibility:visible}
+#panel.ready:not(.still){animation:surface-in .24s ease-out}
+@keyframes surface-in{from{opacity:.68;transform:scale(.985) translateY(4px)}}
+#panel.still *,#panel.still nav:before{animation:none;transition:none}
+@media(prefers-reduced-motion:reduce){#panel.ready:not(.still),nav:before{animation:none;transition:none}}
+#drag,button,nav{user-select:none}
+#orb{height:166px}
+#intro{min-height:0}
+#chat{gap:6px}
+#log{flex:1;overflow-wrap:anywhere}
+#log p,#tasks p{white-space:pre-wrap}
+#tasks h2,.row span{overflow-wrap:anywhere}
+#tasks{padding:0 3px}
+#tasks .pill{padding:9px 15px}
+#steps{margin:12px 0}
+#steps li{padding:12px 6px}
+#detail input[type=password]{font-size:14px;margin-top:6px}
+#heading small{font-size:12px}
+nav button{gap:7px}
+nav button.dot::after{content:'';height:6px;width:6px;background:var(--mint);border-radius:50%;position:absolute;right:9px;top:8px}
+#notice{padding:7px 10px;text-align:center;color:var(--mint);font-size:12px}
+#notice:empty{display:none}
+dialog{overscroll-behavior:contain}
+#toast{bottom:75px}
+#reset.running{color:#ffbcb1}
+.pill.primary{background:var(--mint)}
+@media(max-height:580px){#orb{height:115px}#ideas{margin:12px 0}}

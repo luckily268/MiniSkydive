@@ -196,6 +196,41 @@ def tk_host():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop preview")
+def test_voice_setup_in_settings(tk_host, tmp_path):
+    import tkinter as tk
+    from unittest.mock import Mock
+    import numpy as np
+    from skydive_agent.audio.voiceprint import Profile
+    from windows.companion import Companion
+
+    root = tk.Toplevel(tk_host)
+    profile = Profile(tmp_path)
+    mute = Mock()
+    try:
+        view = Companion(root, send=Mock(), stop=Mock(), close=root.destroy,
+                         mute=mute, voice_profile=profile)
+        view.layout("设置")
+        view.choose("page", "语音与控制")
+        view.open_voice_setup()
+        mute.assert_called_once()
+        setup = view.voice_setup
+        for i in range(3):
+            setup.events.put(("sample", np.ones(512)))
+            setup.poll()
+            assert profile.path.exists() == (i == 2)
+        assert setup.bound
+        setup.delete()
+        assert profile.path.exists()
+        setup.delete()
+        assert not profile.path.exists()
+        view.layout("对话")
+        assert setup.cancel.is_set() and view.voice_setup is None
+        view.send.assert_not_called()
+    finally:
+        root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop preview")
 def test_skill_page_and_annotation(tk_host, monkeypatch, tmp_path):
     import tkinter as tk
     from windows.companion import Companion
@@ -208,7 +243,8 @@ def test_skill_page_and_annotation(tk_host, monkeypatch, tmp_path):
         view.layout("设置")
         view.choose("page", "技能")
         assert {s.manifest.id for s in view.skills} == {
-            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick", "uia"
+            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick",
+            "browser_view", "workbook_check", "playwright", "uia"
         } and not view.skill_errors
         def get(name):
             return next(s for s in view.skills if s.manifest.id == name)

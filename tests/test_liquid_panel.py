@@ -30,10 +30,41 @@ def test_confirmation_bound_to_displayed_request():
     view.reply_permission.assert_called_once_with(True)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows GUI")
-def test_private_state_and_fallback(monkeypatch, tmp_path):
-    monkeypatch.setattr(liquid_panel,"HOST",tmp_path / "missing.exe")
+def test_reopen_discards_late_attachment():
+    import queue
+
+    panel = object.__new__(liquid_panel.LiquidPanel)
+    panel.view = SimpleNamespace(liquid=panel, root=Mock())
+    panel.inbox, panel.outbox = queue.SimpleQueue(), queue.SimpleQueue()
+    panel.process, panel.send = Mock(), Mock()
+    panel.process.poll.return_value = None
+    panel.generation = panel.attachment_epoch = 0
+    panel.files = [{"name": "previous.txt"}]
+    panel.reading_files = True
+    panel.closed = panel.dirty = False
+    panel.park()
+    assert not panel.files and not panel.reading_files
+    panel.ready = panel.loaded = True
+    panel.inbox.put(("attachments", [{"name": "late.txt"}], "", 0))
+    panel.tick()
+    assert not panel.files
+    panel.send.assert_not_called()
+
+
+@pytest.fixture(scope="module")
+def tk_host():
+    # Reuse one Tcl interpreter across panel tests, with a separate window for each.
     root = preview_root()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows GUI")
+def test_private_state_and_fallback(monkeypatch, tmp_path, tk_host):
+    import tkinter as tk
+    monkeypatch.setattr(liquid_panel,"HOST",tmp_path / "missing.exe")
+    root = tk.Toplevel(tk_host)
     try:
         view = Preview(root, web_panel=True).view
         view.vars["token"].set("private-test-value")
@@ -48,8 +79,9 @@ def test_private_state_and_fallback(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows GUI")
-def test_desktop_controls_use_real_callbacks():
-    root = preview_root()
+def test_desktop_controls_use_real_callbacks(tk_host):
+    import tkinter as tk
+    root = tk.Toplevel(tk_host)
     calls, saved = [], []
     try:
         v = Companion(root, send=lambda text: calls.append(text) or True, stop=lambda: None,
@@ -58,6 +90,7 @@ def test_desktop_controls_use_real_callbacks():
         v.open_panel()
         bridge = object.__new__(liquid_panel.LiquidPanel)
         bridge.view, bridge.send = v, Mock()
+        bridge.files, bridge.reading_files = [], False
         bridge.dispatch(dict(action="submit", value="一条测试消息"))
         assert calls == ["一条测试消息"]
         v.receive("task.plan", dict(task_id="t", goal="test", code="123", permission="需要确认"))
@@ -74,22 +107,44 @@ def test_desktop_controls_use_real_callbacks():
         root.destroy()
 
 
-@pytest.mark.skipif(sys.platform != "win32" or not liquid_panel.HOST.exists(), reason="Build LiquidPanel first")
-def test_webview2_roundtrip(tmp_path, monkeypatch):
+def scripted_panel(tmp_path, monkeypatch, gestures):
     # Add scripted UI gestures only to a temporary, isolated copy of the host.
     base = liquid_panel.HOST.parents[3]
     folder = tmp_path / "windows/liquid"
     (folder / "out").mkdir(parents=True)
     (tmp_path / "preview").mkdir()
+    attachment = tmp_path / "预算.txt"
+    attachment.write_text("测试预算", "utf8")
+    monkeypatch.setattr("tkinter.filedialog.askopenfilenames", lambda **kw: (str(attachment),))
     for f in liquid_panel.HOST.parent.iterdir():
         if f.suffix in (".dll", ".exe"):
             shutil.copy(f,folder / "out")
     shutil.copy(base / "preview/liquid.html", tmp_path / "preview")
     shutil.copy(base / "windows/liquid/desktop.css",folder)
+    (folder / "desktop.js").write_text((base / "windows/liquid/desktop.js").read_text("utf8")+gestures,"utf8")
+    monkeypatch.setattr(liquid_panel, "HOST", folder / "out/LiquidPanel.exe")
+    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not liquid_panel.HOST.exists(), reason="Build LiquidPanel first")
+def test_webview2_roundtrip(tmp_path, monkeypatch, tk_host):
+    import tkinter as tk
     gestures = r"""
     ;(()=>{
       let phase=0
       chrome.webview.addEventListener('message',({data})=>{
+        if(phase===-1 && data.files?.length===1){
+          if(!$('.attachments button').textContent.includes('预算.txt'))throw Error('attachment')
+          $('.attachments button').click()
+          phase=-2
+          return
+        }
+        if(phase===-2 && data.files?.length===0){
+          phase=1
+          $('#ideas button').click()
+          $('#send').click()
+          return
+        }
         if(!data.state)return
         if(phase===0){
           phase++
@@ -106,8 +161,8 @@ def test_webview2_roundtrip(tmp_path, monkeypatch):
           tab(0)
           $('#mode').click()
           all('dialog .row')[3].click()
-          $('#ideas button').click()
-          $('#send').click()
+          phase=-1
+          $('#attach').click()
         }else if(phase===1 && data.state.turns[0]?.result){
           phase++
           $('#msg').value='draft'
@@ -119,10 +174,8 @@ def test_webview2_roundtrip(tmp_path, monkeypatch):
       })
     })()
     """
-    (folder / "desktop.js").write_text((base / "windows/liquid/desktop.js").read_text("utf8")+gestures,"utf8")
-    monkeypatch.setattr(liquid_panel, "HOST", folder / "out/LiquidPanel.exe")
-    monkeypatch.setenv("LOCALAPPDATA",str(tmp_path))
-    root = preview_root()
+    scripted_panel(tmp_path, monkeypatch, gestures)
+    root = tk.Toplevel(tk_host)
     try:
         demo = Preview(root,web_panel=True)
         v = demo.view
@@ -160,5 +213,75 @@ def test_webview2_roundtrip(tmp_path, monkeypatch):
         assert v.cached_panel is host and v.web_draft == "draft"
         host.close()
         assert host.process.wait(5)==0
+    finally:
+        root.destroy()
+
+
+@pytest.mark.skipif(sys.platform != "win32" or not liquid_panel.HOST.exists(), reason="Build LiquidPanel first")
+def test_webview2_voiceprint(tmp_path, monkeypatch, tk_host):
+    import tkinter as tk
+    from windows.voiceprint_setup import VoiceSetup
+    from skydive_agent.audio.voiceprint import Profile
+    import numpy as np
+
+    scripted_panel(tmp_path, monkeypatch, r"""
+    ;(()=>{
+      let phase=0
+      chrome.webview.addEventListener('message',({data})=>{
+        if(!data.state)return
+        const info=data.state.enrollment
+        if(phase===0){
+          phase++
+          all('.pref')[2].click()
+          $('#voiceprint').click()
+        }else if(phase<=3 && info && !info.busy && info.record.includes('第 '+phase+' 句')){
+          phase++
+          $('dialog .primary').click()
+        }else if(phase===4 && info?.ready && data.state.voiceprintBound){
+          phase++
+          $('dialog .primary').click()
+        }else if(phase===5 && info?.message==='声纹匹配成功。'){
+          phase++
+          $('dialog .warn').click()
+        }else if(phase===6 && info?.confirm && data.state.voiceprintBound){
+          phase++
+          $('dialog .warn').click()
+        }else if(phase===7 && info && !data.state.voiceprintBound){
+          phase++
+          pop.close()
+        }else if(phase===8 && !info && $('#voiceprint').textContent.includes('绑定')){
+          phase++
+          $('#fold').click()
+        }
+      })
+    })()
+    """)
+    calls = []
+
+    def sample(self, test):
+        calls.append(test)
+        self.events.put(("done", "声纹匹配成功。") if test else ("sample", np.ones(512)))
+
+    monkeypatch.setattr(VoiceSetup, "_worker", sample)
+    root = tk.Toplevel(tk_host)
+    profile = Profile(tmp_path)
+    try:
+        v = Companion(root, send=Mock(), stop=Mock(), close=root.destroy, mute=Mock(),
+                      voice_profile=profile, web_panel=True)
+        v.layout("设置")
+        host = v.liquid
+        assert host
+        deadline = time.monotonic() + 18
+        while v.liquid and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.01)
+        assert host.loaded and not host.closed and v.cached_panel is host
+        assert not v.tab and not v.voice_setup
+        assert calls == [False, False, False, True]
+        assert not profile.path.exists()
+        v.mute.assert_called_once()
+        v.send.assert_not_called()
+        host.close()
+        assert host.process.wait(5) == 0
     finally:
         root.destroy()

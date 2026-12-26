@@ -67,6 +67,22 @@ def bundled() -> Path:
     return Path(__file__).resolve().parents[2] / "plugin/windows-skills"
 
 
+def capability(skill):
+    """A third-party manifest cannot declare itself a trusted read-only tool."""
+    if skill.folder.parent == bundled() and skill.folder.name == skill.manifest.tool:
+        return {"browser_view": "observe", "workbook_check": "verify"}.get(skill.folder.name, "act")
+    return "act"
+
+
+def verification_skill(catalog):
+    # Only bundled, digest-approved implementations can run inside the host.
+    for item in catalog:
+        if item.enabled and capability(item) == "verify" and item.manifest.tool == "workbook_check":
+            from .desktop_skills import workbook_check
+            return workbook_check
+    return None
+
+
 @dataclass(frozen=True)
 class Skill:
     folder: Path
@@ -116,7 +132,10 @@ def _digest(folder: Path) -> str:
         h.update(path.relative_to(folder).as_posix().encode() + b"\0")
         with path.open("rb") as f:
             h.update(hashlib.file_digest(f, "sha256").digest())
-    if folder.parent == bundled() and folder.name in {"ocr", "annotate", "reader", "hands", "clipboard", "multiclick", "uia"}:
+    if folder == bundled() / "playwright":
+        for module in ("browser.py", "delivery.py"):
+            h.update((Path(__file__).parent / "agent" / module).read_bytes())
+    if folder.parent == bundled() and folder.name in {"ocr", "annotate", "reader", "hands", "clipboard", "multiclick", "browser_view", "workbook_check", "uia"}:
         # These thin entry scripts also run code from the application's Python package.
         module = "vision" if folder.name in {"ocr", "annotate", "reader"} else folder.name
         modules = ["__init__", module]
@@ -126,6 +145,8 @@ def _digest(folder: Path) -> str:
         for name in modules:
             path = Path(__file__).parent / "desktop_skills" / f"{name}.py"
             h.update(path.read_bytes())
+        if module == "browser_view":
+            h.update((Path(__file__).parent / "actions/tab_target.py").read_bytes())
     return h.hexdigest()
 
 
@@ -249,11 +270,13 @@ async def probe_control(skill, query):
 
 
 async def call_tool(skill: Skill, arguments: dict, *, confirmed=False):
+    if skill.folder == bundled() / "playwright":
+        raise SkillError("请使用任务规划调用独立浏览器。")
     await _check_approval(skill)
     if (skill.folder == bundled() / "uia" and arguments.get("query") != "查看"
             and not isinstance(confirmed, ControlApproval)):
         raise SkillError("控件操作需要单独确认目标，请使用支持任务授权的客户端。")
-    if skill.manifest.tool == "managed_dispatch" and not confirmed:
+    if (skill.manifest.tool == "managed_dispatch" or capability(skill) != "act") and not confirmed:
         raise SkillError("本次调用需要单独授权。")
     return await _exchange(skill, arguments, confirmed=confirmed)
 
@@ -424,7 +447,7 @@ async def run_skill(match_result, llm, *, confirmed=False):
             text = "\n".join(x["text"] for x in result["content"] if x.get("type") == "text")
             if not text.strip():
                 raise SkillError("该工具没有返回文本。")
-            return text[:4000], []
+            return text[:16000 if capability(skill) == "verify" else 4000], []
         data = result.get("structuredContent")
         if data is None:
             data = json.loads(result["content"][0]["text"])

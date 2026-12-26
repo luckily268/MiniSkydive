@@ -14,6 +14,25 @@
  const more = btn('',menu,'')
  more.title='历史与账户'; more.append(svg('list')); more.type='button'
  $('#mic').before(more)
+ const attach=btn('＋',()=>post('attach'),'')
+ attach.type='button'
+ attach.id='attach'
+ attach.title='添加图片、PDF、Word、Excel 或文本'
+ attach.setAttribute('aria-label',attach.title)
+ more.before(attach)
+ const tray=el('div','attachments')
+ message.before(tray)
+ let files=[],reading=false
+ function showFiles(){
+   tray.replaceChildren()
+   attach.disabled=reading
+   if(reading)tray.append(el('small','','正在读取附件…'))
+   if(files.length)tray.append(el('small','','发送后交给当前模型分析 · 点击文件移除'))
+   files.forEach((name,i)=>{
+     const b=btn(name+' ×',()=>post('removeFile',i),'pill')
+     b.type='button';b.disabled=reading;tray.append(b)
+   })
+ }
  const originalShow=show, originalChoose=choose, originalRefresh=refresh, originalOpen=openPage
  let current, first=true, lastTurn='', pending=''
  const activeTab=()=>all('section').findIndex(s=>!s.hidden)
@@ -39,7 +58,8 @@
  all('#ideas button').forEach((b,i)=>b.onclick=()=>{message.value+=(message.value?' ':'')+prompts[i];message.focus()})
  $('form').onsubmit=e=>{
    e.preventDefault()
-   if(!message.value.trim())return
+   if(reading||(!message.value.trim()&&!files.length))return
+   if(files.length&&!message.value.trim())message.value='请分析附件'
    if(message.value.length>16000)return notify('请将要求缩短至 16000 字以内')
    pending=message.value
    post('submit',pending)
@@ -120,6 +140,8 @@
      const list=p.steps||[],done=p.completed||0
      task.append(row(p.status||v.phase,el('small','mint',list.length?done+' / '+list.length:'')))
      task.append(el('h2','',p.goal||v.turns.at(-1)?.prompt||'当前任务'))
+     if(p.acceptance)task.append(el('p','mint','验收要求 · '+p.acceptance))
+     if(p.screenshots)task.append(el('small','','已登记网页截图 '+p.screenshots+' 张'))
      if(v.busy&&p.pending){
        const answer=allow=>post('permission',allow,{task:id,generation:v.generation})
        task.append(el('p','',p.permission||'操作需要确认'),el('small','mint',p.voice||'请确认本次操作'),row(btn('拒绝',()=>answer(false)),btn('仅允许本次',()=>answer(true),'pill primary')))
@@ -142,6 +164,12 @@
      for(const job of rows){
        task.append(el('p','',job.goal))
        if(job.reason)task.append(el('small','',job.reason))
+       if(job.review?.length){
+         const history=el('details','')
+         history.append(el('summary','','查看执行记录'))
+         for(const line of job.review)history.append(el('p','',line))
+         task.append(history)
+       }
        if(job.inflight)task.append(el('p','mint','请先核对上次操作 · '+job.inflight))
        const controls=row(btn('移除',()=>confirmAction('移除任务',job.goal,()=>post('discard',job.id))))
        if(rows===v.saved&&!v.busy)controls.append(btn(job.id===v.confirm?'已核对，确认恢复':'继续执行',()=>post('resume',job.id),'pill primary'))
@@ -205,6 +233,35 @@
    })
    detail.append(btn('账户用量',()=>{post('usage');usage()},'row'))
  }
+ const voiceprintLabel=()=>current.voiceprintBound?'只听我的声音 · 已启用':'只听我的声音 · 绑定'
+ const voiceprint=action=>post('voiceprint',action)
+ function enrollment(info){
+   const add=popup('只听我的声音')
+   // Keyboard clicks have (0,0) coordinates and would trigger backdrop dismissal.
+   const action=(label,value,cls='row')=>add(btn(label,e=>{
+     e.stopPropagation()
+     voiceprint(value)
+   },cls))
+   pop.dataset.enrolling='yes'
+   add(el('small','mint',info.title))
+   add(el('p','',info.phrase))
+   add(el('p','mint',info.message))
+   if(!info.busy){
+     if(info.ready){
+       action('试说验证','test','row primary')
+       action('重新录入','record')
+       action(info.confirm?'确认删除':'删除声纹',info.confirm?'confirm':'delete','row warn')
+     }else action(info.record,'record','row primary')
+   }
+   add(el('p','','语音指令已暂停。仅在本机比对，保存加密声纹，不保存录音。回放或多人同时说话可能误触发。'))
+   pop.lastChild.textContent=info.busy?'取消并返回':'返回'
+ }
+ pop.addEventListener('close',()=>{
+   if(pop.dataset.enrolling){
+     delete pop.dataset.enrolling
+     voiceprint('back')
+   }
+ })
  screens[2]=()=>{
    const d={...state}
    segment('语音识别',['本地识别','远程接口'],d,'asr',update)
@@ -213,6 +270,11 @@
    const wake=detail.lastChild
    function update(){key.parentNode.hidden=!d.asr;wake.hidden=!!d.asr||current.config.dialect!=='deepseek'}
    update()
+   if(current.voiceprintBound!=null){
+     const bind=btn(voiceprintLabel(),()=>voiceprint('open'),'row')
+     bind.id='voiceprint'
+     detail.append(bind)
+   }
    segment('控制目标',['Windows','安卓 ADB'],d,'target')
    toggle('虚拟光标',d,'cursor')
    saveButton(()=>{
@@ -304,6 +366,10 @@
      $('#heading small').textContent=v.preview?'仅本次预览有效':''
    }
    if(pop.open&&pop.dataset.usage&&JSON.stringify(old?.usage)!==JSON.stringify(v.usage))usage()
+   if($('#voiceprint'))$('#voiceprint').textContent=voiceprintLabel()
+   if(v.enrollment && (!old?.enrollment || (pop.open && JSON.stringify(old.enrollment)!==JSON.stringify(v.enrollment)))){
+     enrollment(v.enrollment)
+   }else if(!v.enrollment && pop.dataset.enrolling && pop.open)pop.close()
    if(activeTab()===2&&page>=0&&$('#heading small'))$('#heading small').textContent=v.preview?'仅本次预览有效':v.saving?'正在保存…':''
    if(v.tip&&old&&v.tip!==old.tip)notify(v.tip)
    if(first){
@@ -319,11 +385,19 @@
      if(pop.open)pop.close()
      $('#detail').replaceChildren()
      pop.replaceChildren()
+     files=[]
+     reading=false
+     showFiles()
      extra.value=pending=''
      first=true
      return
    }
-   if(first)message.value=data.draft||''
+   if(first&&data.state)message.value=data.draft||''
+   if(data.files||typeof data.reading==='boolean'){
+     if(data.files)files=data.files
+     if(typeof data.reading==='boolean')reading=data.reading
+     showFiles()
+   }
    if(data.state)update(data.state,data.route)
    if(data.history)history(data.history)
    if(data.message)notify(data.message)

@@ -910,7 +910,9 @@ def test_session_streams_ink_without_mouse_or_ack(tmp_path, monkeypatch, has_fra
     rt = _runtime(tmp_path, _FLOWER + "clear")
     rt.cfg.agent.coord_space = coord_space
     local = AsyncMock(side_effect=AssertionError("Unexpected local execution"))
-    capture = Mock(return_value=ScreenFrame(jpeg_bytes=_jpeg(), width=800, height=500))
+    # Timestamp a fresh capture at request time, after the session handshake.
+    jpeg = _jpeg()
+    capture = Mock(side_effect=lambda **kw: ScreenFrame(jpeg_bytes=jpeg, width=800, height=500))
     monkeypatch.setattr("skydive_agent.api.skydive_session.sys", Mock(platform="darwin"))
     monkeypatch.setattr(MacOSExecutor, "execute", local)
     monkeypatch.setattr("skydive_agent.api.skydive_session.capture_macos_screen", capture)

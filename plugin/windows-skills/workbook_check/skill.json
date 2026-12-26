@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "workbook_check",
+  "name": "Excel 交付核验",
+  "prefixes": [
+    "核验工作簿",
+    "/checkxlsx"
+  ],
+  "command": "server.py",
+  "tool": "workbook_check",
+  "arguments": {
+    "query": "$input"
+  },
+  "output": "text",
+  "timeout": 20,
+  "description": "只读核验桌面或应用 workbooks 目录下的 .xlsx，首行为表头。query 格式 文件名.xlsx|目标行数|最高单价|配图，后三项可省略，留空不检查。核查首张工作表的价格、理由、图片锚点和重复截图，不写入。"
+}

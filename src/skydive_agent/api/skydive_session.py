@@ -1124,7 +1124,7 @@ class SkydiveAppSession(TaskControl):
         eligible = source in ("text", "voice") and self._skills_allowed()
         from ..skill_install import Package, requested
         setup = requested(goal) if eligible and "task_plan_v1" in self.client_capabilities else None
-        if isinstance(skill, tuple) and skill[0].manifest.tool == "managed_dispatch":
+        if isinstance(skill, tuple) and skill[0].manifest.tool in ("managed_dispatch", "playwright"):
             skill = None
             goal = "调用技能 " + goal
         complex_task = complex_request(goal) if not skill else bool(re.search(r"然后|接着|再把|并将|再用", goal))
@@ -1216,8 +1216,9 @@ class SkydiveAppSession(TaskControl):
             self.runtime.plan = Plan(goal)
             self.runtime.plan.direct = True
         if isinstance(skill, tuple) and "task_plan_v1" in self.client_capabilities:
-            from ..windows_skills import bundled
-            if (skill[0].folder.parent != bundled() or skill[0].folder == bundled() / "uia"
+            from ..windows_skills import bundled, capability
+            if (capability(skill[0]) != "act" or skill[0].folder.parent != bundled()
+                    or skill[0].folder == bundled() / "uia"
                     or (skill[0].folder == bundled() / "hands" and skill[1] != "停止")):
                 self.runtime.plan = Plan(goal)
                 self.runtime.plan.direct = True
@@ -1301,8 +1302,11 @@ class SkydiveAppSession(TaskControl):
             await self.runtime.stop_current(reason="user_stop")
             if transcript.strip("。！ ") == "关闭手势":
                 return
+        revised_id = self._active_task_id
         if await self.runtime.revise_voice_task(transcript):
             self.append_task_note(f"Voice update: {transcript}")
+            if revised_id and revised_id == self._active_task_id:
+                await self.emit("task.voice_update", task_id=revised_id, text=transcript)
             await self.set_label("Working", detail="Action")
             return
         if prepared_voice:
@@ -1722,6 +1726,28 @@ class SkydiveAppSession(TaskControl):
                     plan.respond(text)
                 elif text and not plan.direct:
                     await self.runtime.revise_voice_task(text)
+            return
+
+        if etype == "input.attachments":
+            from ..attachments import messages
+            question = str(d.get("text") or "").strip() or "请分析附件"
+            async with self.dispatch_lock:
+                if (self.ending or not self.runtime.is_idle or self._active_task_id
+                        or self._realtime_active() or len(question) > 16000):
+                    await self.emit("say", text="暂时无法分析附件，请在普通对话空闲时重试。")
+                    return
+                try:
+                    content = messages(question, d.get("files"))
+                except ValueError as exc:
+                    await self.emit("say", text=str(exc))
+                    return
+                self._task_serial += 1
+                tid = self._active_task_id = str(self._task_serial)
+                title = question + "\n附件：" + "、".join(f["name"] for f in d["files"])
+                rec = {"task_id": tid, "title": title, "state": "active", "notes": []}
+                self._tasks[tid] = rec
+                await self.emit("task.updated", **rec)
+                await self.runtime.submit_text(title, source="attachment", wait=False, attachments=content)
             return
 
         if etype == "input.text.append":

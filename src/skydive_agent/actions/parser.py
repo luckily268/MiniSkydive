@@ -237,6 +237,18 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
     parts = line.split(None, 1)
     first_verb = parts[0].lower()
     overlay_verb = _OVERLAY_ALIASES.get(first_verb, first_verb)
+    if first_verb in ("rect", "rectangle", "box") and len(parts) == 2:
+        try:
+            cmd = _parse_overlay("pen", parts[1], line)
+            if cmd is None or len(cmd.args["points"]) != 2:
+                return None
+            (x, y), (right, bottom) = cmd.args["points"]
+            if x == right or y == bottom:
+                return None
+            cmd.args["points"] = [[x, y], [right, y], [right, bottom], [x, bottom], [x, y]]
+            return cmd
+        except (ValueError, OverflowError):
+            return None
     if overlay_verb in _OVERLAY_OPTIONS:
         try:
             return _parse_overlay(overlay_verb, parts[1] if len(parts) == 2 else "", line)

@@ -27,12 +27,14 @@ def transcript(rows):
 def snapshot(v):
     # Only the current on-screen voice prompt is shared, never stored provider keys.
     plan = {k: v.plan[k] for k in ("task_id", "goal", "steps", "updates", "status", "completed",
-                                   "permission") if k in v.plan}
+                                   "permission", "acceptance", "screenshots") if k in v.plan}
     code = v.plan.get("code") or ""
     plan["pending"] = bool(code)
     if v.chat.active and len(code) == 3 and code.isdecimal():
         plan["voice"] = "语音说「授权 " + " ".join(code) + "」或「拒绝」"
     return dict(preview=v.preview, ready=v.ready, busy=bool(v.chat.active),
+                voiceprintBound=v.voice_profile.path.exists() if v.voice_profile and v.mute and not v.preview else None,
+                enrollment=v.voice_setup.panel_state() if v.voice_setup else None,
                 live=v.live, standby=v.standby, hearing=v.hearing, notice=v.chat.notice,
                 turns=transcript(v.visible_turns()[-8:]), phase=v.chat.phase, version=v.version,
                 queued=v.queued_tasks, saved=v.saved_tasks, confirm=v.confirm_resume, plan=plan,
@@ -49,6 +51,9 @@ def snapshot(v):
 class LiquidPanel:
     def __init__(self, view):
         self.view = view
+        self.attachment_epoch = 0
+        self.files = []
+        self.reading_files = False
         self.inbox = queue.SimpleQueue()
         self.outbox = queue.SimpleQueue()
         self.started = time.monotonic()
@@ -75,6 +80,10 @@ class LiquidPanel:
 
     def park(self):
         self.outbox.put(b"hide\n")
+        # Ignore any parse result from a previous opening, even after a rapid reopen.
+        self.attachment_epoch += 1
+        self.files = []
+        self.reading_files = False
         self.ready = False
         self.last = self.permission = self.route = None
         self.generation += 1
@@ -126,6 +135,12 @@ class LiquidPanel:
                     self.loaded = True
                 elif v.liquid is not self:
                     continue
+                elif isinstance(msg, tuple) and msg[0] == "attachments":
+                    if msg[3] != self.attachment_epoch:
+                        continue
+                    self.reading_files = False
+                    self.files = msg[1]
+                    self.send(files=[f["name"] for f in self.files], reading=False, message=msg[2])
                 elif msg == "painted":
                     self.ready = True
                 elif self.ready and isinstance(msg, dict):
@@ -159,6 +174,8 @@ class LiquidPanel:
         if v.cached_panel is self:
             v.cached_panel = None
             return
+        if v.voice_setup:
+            v.voice_setup.close()
         v.liquid = None
         v.web_panel = False
         if v.tab:
@@ -167,10 +184,40 @@ class LiquidPanel:
             v.root.deiconify()
             v.root.lift()
 
+    def select_files(self):
+        from tkinter import filedialog
+        from skydive_agent.attachments import document, messages
+        paths = filedialog.askopenfilenames(title="选择附件（点击发送后交给当前模型分析）",
+            filetypes=[("图片、文档和表格", "*.png *.jpg *.jpeg *.webp *.pdf *.docx *.xlsx *.txt *.md *.csv")])
+        if not paths:
+            return
+        if len(self.files) + len(paths) > 5:
+            self.send(message="每次最多 5 个附件")
+            return
+        self.reading_files = True
+        self.send(reading=True)
+        epoch = self.attachment_epoch
+        existing = list(self.files)
+
+        def parse():
+            try:
+                items = existing + [document(path) for path in paths]
+                messages("", items)
+                self.inbox.put(("attachments", items, "", epoch))
+            except Exception as exc:
+                self.inbox.put(("attachments", existing, str(exc) if type(exc) is ValueError
+                                else "无法解析附件，请检查格式、加密状态和文件权限。", epoch))
+        threading.Thread(target=parse, daemon=True).start()
+
     def dispatch(self, event):
         v = self.view
         a, val = event.get("action"), event.get("value")
-        if a == "fold":
+        if a == "attach" and not self.reading_files:
+            self.select_files()
+        elif a == "removeFile" and not self.reading_files and type(val) is int and 0 <= val < len(self.files):
+            self.files.pop(val)
+            self.send(files=[f["name"] for f in self.files])
+        elif a == "fold":
             v.usage_visible = False
             if isinstance(val, str):
                 v.web_draft = val[:16000]
@@ -178,15 +225,28 @@ class LiquidPanel:
         elif a == "tab" and val in TABS:
             v.tab = val
         elif a == "submit" and isinstance(val, str) and val.strip():
+            if self.reading_files:
+                return
+            if self.files:
+                if v.chat.active or not v.ready or not v.task_control or not v.task_control(
+                        "input.attachments", {"text": val, "files": self.files}):
+                    self.send(message="请在服务已连接且任务空闲时发送附件")
+                    return
+                self.files = []
+                v.web_draft = ""
+                self.send(files=[], submitted=True)
+                return
             v.tab = "对话"
             v.entry_text.set(val)
             v.submit()
             if not v.entry_text.get():
                 v.web_draft = ""
             self.send(submitted=not v.entry_text.get())
-        elif a == "reset" and not v.chat.active:
+        elif a == "reset" and not v.chat.active and not self.reading_files:
+            self.files = []
+            self.send(files=[])
             v.new_view()
-        elif a == "voice":
+        elif a == "voice" and not v.voice_setup:
             if v.live or v.standby:
                 if v.mute:
                     v.mute()
@@ -253,7 +313,22 @@ class LiquidPanel:
 
     def live_action(self, a, val):
         v = self.view
-        if a == "skills":
+        if a == "voiceprint" and v.voice_profile and v.mute and v.tab == "设置":
+            setup = v.voice_setup
+            if val == "open" and not setup:
+                v.page = "语音与控制"
+                v.open_voice_setup()
+            elif setup and val == "back":
+                setup.back()
+            elif setup and not setup.busy:
+                if val == "record":
+                    setup.start()
+                elif setup.bound and not setup.vectors:
+                    if val == "test":
+                        setup.start(test=True)
+                    elif val == ("confirm" if setup.confirm else "delete"):
+                        setup.delete()
+        elif a == "skills":
             v.reload_skills()
         elif a == "skill":
             for item in v.skills:

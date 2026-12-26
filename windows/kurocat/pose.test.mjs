@@ -2,6 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { makeDriver } from "./pose.mjs";
 
+test("whale uses paired synthetic strokes across the native layout", () => {
+  const down = [], up = [];
+  const send = makeDriver({
+    onKeyDown: (vk, repeat, direct, synthetic) => { assert.equal(synthetic,true); down.push(vk); },
+    onKeyUp: vk => up.push(vk)
+  }, true);
+  for (let i=0; i<7; i++) {
+    send({version:1,left_key:true,right_key:true});
+    send({version:1});
+  }
+  assert.deepEqual(down,up);
+  assert.ok(new Set(down).size>2);
+});
+
 function driver() {
   const calls = [];
   const apply = makeDriver(new Proxy({}, {get: (_, name) => (...args) => calls.push([name, ...args])}));

@@ -165,6 +165,22 @@ def test_voice_events_only_queue_activity_flags():
     assert client.ui_queue.queue[-1] == ("error", "audio")
 
 
+def test_pet_overlay_uses_active_monitor_and_keeps_newest_words():
+    from windows.pet_hud import caption, font, place
+    area = (-1920, 0, 0, 1040)
+    for l in (-1920, -960, -256):
+        for t in (0, 410, 772):
+            rect = (l, t, l+256, t+268)
+            (vx, vy), (tx, ty) = place(rect, area, (244,50), (218,39), 6)
+            assert -1920 <= vx <= -244 and -1920 <= tx <= -218
+            assert 0 <= vy <= 990 and 0 <= ty <= 1001
+            assert ty+39 <= vy or vy+50 <= ty
+            if l == -256:
+                assert vx+244 < l+128
+    rows = caption("这是较长的语音补充" * 12 + "最后一句",font(13),182)
+    assert len(rows)==2 and rows[-1].endswith("最后一句")
+
+
 def test_pcm_meter_distinguishes_quiet_and_loud_and_decays():
     from windows.miniskydive_win import _mic_rms
     from windows.voice_wave import Envelope
@@ -486,11 +502,26 @@ def test_pet_notice_pause_resume_and_stop(tk_host):
         assert not view.pet.blocked
         demo.animate("drag", 2, (.2, .2), (.8, .8))
         root.update()
-        assert view.wave.summary.winfo_ismapped()
-        label = view.wave.label
-        x, y = label.coords(label.find_withtag("stop")[-1])
-        label.event_generate("<Motion>", x=int(x), y=int(y))
-        label.event_generate("<Button-1>", x=int(x), y=int(y))
+        import time
+        view.set_live(True)
+        view.receive("pet.transcript", ("补充说明", False))
+        view.hud.tick(view.native.rect, time.monotonic())
+        root.update()
+        assert not view.wave.summary.winfo_ismapped() and not view.wave.win.winfo_ismapped()
+        assert view.hud.voice.visible and view.hud.task.visible
+        assert view.hud.text == "补充说明"
+        import ctypes
+        task = view.hud.task
+        style = ctypes.windll.user32.GetWindowLongW(task.surface.hwnd, -20)
+        assert style & 0x20  # WS_EX_TRANSPARENT
+        before = view.hud.task_state(time.monotonic())
+        task.win.event_generate("<Enter>")
+        view.hud.tick(view.native.rect, time.monotonic())
+        assert view.hud.task_state(time.monotonic()) == before
+        assert not task.win.bind("<ButtonRelease-1>")
+        assert not task.win.bind("<Button-3>")
+        assert view.chat.active
+        view.stop()
         root.update()
         assert not view.chat.active and view.pet.blocked and not view.pet.queue
         view.hide_reply()

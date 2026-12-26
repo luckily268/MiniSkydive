@@ -22,7 +22,7 @@ def verify(path):
             if not archive.getinfo(name).file_size:
                 raise ValueError(f"Empty file: {name}")
         inputs = archive.read(out + "WEB_INPUTS.txt").decode().splitlines()
-        if not {"src/catEngine3d.ts", "src/builtinCats.ts", "pet.ts", "pose.mjs"}.issubset(inputs):
+        if not {"src/catEngine3d.ts", "src/catEngine.ts", "src/dafeiyuRenderer.ts", "src/builtinCats.ts", "pet.ts", "pose.mjs"}.issubset(inputs):
             raise ValueError("Missing engine or driver")
         if any("keycat" in item.lower() for item in inputs):
             raise ValueError("Obsolete renderer dependency")

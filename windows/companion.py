@@ -422,9 +422,12 @@ class Companion:
         self.layout()
         if __package__:
             from .pet_bubbles import Bubbles
+            from .pet_hud import PetHUD
         else:
             from pet_bubbles import Bubbles
+            from pet_hud import PetHUD
         self.bubbles = Bubbles(root, self.scale)
+        self.hud = PetHUD(self)
         self.subtitle_timer = root.after(100, self._orb_subtitles)
         root.bind("<Destroy>", self._close_native, add="+")
         preferred = (initial or {}).get("appearance")
@@ -456,6 +459,7 @@ class Companion:
             self.native.close()
             self.native = None
         self.bubbles.hide()
+        self.hud.hide()
         self.bubbles.items.clear()
         self.bubbles.finish(time.monotonic())
         self.appearance = "orb"
@@ -472,6 +476,8 @@ class Companion:
                 self.tip = "缺少桌宠组件，已使用悬浮球"
         if remember and self.save_appearance and not self.save_appearance(self.appearance):
             self.tip = "已切换，本次选择未能保存"
+        if self.live and not self.native:
+            self._show_orb_wave()
         if not self.tab and not self.live and not self.wave.moving:
             self.restore_orb()
         self.draw()
@@ -582,6 +588,8 @@ class Companion:
         for event in native.poll():
             kind = event.get("kind")
             if kind in ("ready", "position"):
+                if kind == "ready":
+                    self._hide_orb_wave()
                 if kind == "ready" and self.tip == "正在加载桌宠…":
                     self.tip = ""
                 self.draw()
@@ -596,7 +604,10 @@ class Companion:
                 native.close()
         if native.closed:
             self.bubbles.hide()
+            self.hud.hide()
             self.native = None
+            if self.live:
+                self._show_orb_wave()
             self.appearance = "orb"
             self.tip = "桌宠启动失败或退出，已恢复悬浮球"
             if self.save_appearance:
@@ -618,7 +629,9 @@ class Companion:
             state = "listening"
         if native.ready:
             try:
-                self.bubbles.tick(native.rect, time.monotonic())
+                now = time.monotonic()
+                bounds = self.hud.tick(native.rect, now)
+                self.bubbles.tick(bounds, now)
             except OSError as exc:
                 self.bubbles.hide()
                 self.bubbles.items.clear()
@@ -712,16 +725,26 @@ class Companion:
         if self.hide_timer is not None:
             self.root.after_cancel(self.hide_timer)
             self.hide_timer = None
-        x, y = self.orb_anchor if self.tab else self.orb_location()
         if not self.tab:
             self.root.withdraw()
-        if self.native and self.native.ready and self.native.rect:
-            l, t, r, b = self.native.rect
-            origin = ((l + r) // 2, (t + b) // 2)
+        if self.native:
+            self._hide_orb_wave()
         else:
-            origin = (x - self.p(29), y - self.p(29))
-        self.wave.show(enabled, origin)
+            self._show_orb_wave()
         self.draw()
+
+    def _hide_orb_wave(self):
+        wave = self.wave
+        if wave.timer is not None:
+            wave.win.after_cancel(wave.timer)
+            wave.timer = None
+        wave.active = wave.moving = False
+        wave.win.withdraw()
+        wave.summary.withdraw()
+
+    def _show_orb_wave(self):
+        x, y = self.orb_anchor if self.tab else self.orb_location()
+        self.wave.show(self.live, (x - self.p(29), y - self.p(29)))
 
     def restore_orb(self):
         if not self.tab:
@@ -937,6 +960,10 @@ class Companion:
                 self.draw()
 
     def receive(self, kind, value):
+        if kind == "pet.transcript":
+            if self.native and self.live:
+                self.hud.transcript(*value)
+            return
         if self.liquid and kind != "level":
             self.liquid.dirty = True
         if kind == "task.shelf":
@@ -952,7 +979,11 @@ class Companion:
                     self.bubbles.update("say", notice, time.monotonic())
             self.draw()
             return
-        if not self.preview and not (kind == "error" and value == "audio"):
+        if self.native and kind == "task.outcome" and self.bubbles.current == str(value["task_id"]):
+            self.hud.finish(value.get("outcome", "error"))
+        if self.native and kind == "error" and value != "audio" and self.chat.active:
+            self.hud.finish("error")
+        if not self.preview and not (kind == "error" and value == "audio") and not (self.native and kind == "task.plan"):
             event = "offline" if kind == "status" and value == "Offline" else kind
             self.bubbles.update(event, TASK_ERRORS.get(value, "") if kind == "error" else value, time.monotonic())
         if kind == "error" and value != "audio" and self.plan and self.chat.active:
@@ -1204,13 +1235,9 @@ class Companion:
             self.orb_timer = None
         stage, latest, color = self.chat.summary()
         busy = bool(self.chat.active)
-        if self.live:
+        if not self.native and self.live:
             notice = (stage if busy else latest) if not self.tab and (busy or self.show_reply) else ""
-            self.wave.message("" if self.native and self.native.ready and not busy else notice, busy)
-        if not self.live and not self.wave.moving:
-            rect = self.native.rect if self.native and self.native.ready and not self.tab else None
-            message = stage if busy else (latest if self.show_reply else "")
-            self.wave.pet_notice(rect, message if busy and not self.bubbles.items else "", busy)
+            self.wave.message(notice, busy)
         if self.liquid:
             self.liquid.dirty = True
             return

@@ -18,6 +18,6 @@ python windows/preview_native.py
 
 ## 代码与素材来源
 
-构建脚本从 [KuroCat 5.2.7](https://github.com/qianyiai/KuroCat/tree/2b1081afbb634d9a63bded53bd89a6b95b892764) 读取固定版本的 3D 引擎、六款内置猫咪皮肤、大肥鱼立绘及动画帧（随包附带 MIT 许可）、键鼠模型及相关依赖。只构建 MiniSkydive 的入口和 Tauri 宿主。上游音频模块由静音接口代替，仅启用大肥鱼所需的动态导入。
+构建脚本从 [KuroCat 5.2.7](https://github.com/qianyiai/KuroCat/tree/2b1081afbb634d9a63bded53bd89a6b95b892764) 读取固定版本的引擎、皮肤、键鼠模型及相关依赖。六款猫使用 3D 引擎，大肥鱼使用上游原生 2D 引擎及 DaFeiYuRenderer，根据配列定位按键，联动手、鼠标和鲸尾。按键动画只使用模拟键位。随包附带 MIT 许可，音频模块使用静音接口。
 
 发布时保留 out 中的 KUROCAT_LICENSE.txt、THREE_LICENSE.txt、THIRD_PARTY.txt 与 WEB_INPUTS.txt。后两项记录 Rust 依赖与可获取的许可文本、前端打包输入。升级上游前需复核输入清单和许可变更。

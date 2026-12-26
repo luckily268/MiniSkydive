@@ -1,5 +1,6 @@
 """Duplex voice regression tests; no real microphone, LLM or GUI actions."""
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -18,6 +19,30 @@ def make_runtime(tmp_path, executor):
     cfg.context.runs_dir = str(tmp_path)
     cfg.context.persistent_desktop_memory = False
     return SkyDiveRuntime(cfg, executor=executor, asr=MockASR("打开记事本"), llm=object())
+
+
+def test_pet_pause_is_bound_to_active_task_and_respects_speech(tmp_path):
+    async def run():
+        base = make_runtime(tmp_path, DryRunExecutor())
+        session = SkydiveAppSession(AsyncMock(), base)
+        session._skills_allowed = lambda: True
+        session._active_task_id = "new"
+        rt = session.runtime
+        async def pause(task, value):
+            await session.handle_json(json.dumps({"type":"task.pause","data":{"task_id":task,"paused":value}}))
+        await pause("old", True)
+        assert rt._resume_event.is_set()
+        await pause("new", True)
+        assert rt._voice_paused and not rt._resume_event.is_set()
+        session._asr_in_flight = 1
+        await pause("new", False)
+        assert not rt._resume_event.is_set()
+        session._asr_in_flight = 0
+        await pause("new", False)
+        assert rt._resume_event.is_set()
+        await rt.aclose()
+        await base.aclose()
+    asyncio.run(run())
 
 
 def test_preparation_is_allowlisted_and_can_parse_multiple_clauses():

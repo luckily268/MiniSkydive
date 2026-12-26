@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "id": "playwright",
+  "name": "Playwright 独立浏览器",
+  "prefixes": [
+    "独立浏览器",
+    "/browser"
+  ],
+  "command": "server.py",
+  "tool": "playwright",
+  "arguments": {
+    "query": "$input"
+  },
+  "output": "text",
+  "timeout": 45,
+  "description": "单任务独立 Chrome，非日常浏览器。query 只填一项：打开 https://网址、快照、点击 序号:e编号、截图。点击只能使用当前快照列出的引用。截图保存至本机证据目录。"
+}

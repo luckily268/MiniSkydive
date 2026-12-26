@@ -243,7 +243,8 @@ def test_skill_page_and_annotation(tk_host, monkeypatch, tmp_path):
         view.layout("设置")
         view.choose("page", "技能")
         assert {s.manifest.id for s in view.skills} == {
-            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick"
+            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick",
+            "browser_view", "workbook_check", "playwright"
         } and not view.skill_errors
         def get(name):
             return next(s for s in view.skills if s.manifest.id == name)

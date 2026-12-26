@@ -69,6 +69,7 @@ def test_desktop_controls_use_real_callbacks(tk_host):
         v.open_panel()
         bridge = object.__new__(liquid_panel.LiquidPanel)
         bridge.view, bridge.send = v, Mock()
+        bridge.files, bridge.reading_files = [], False
         bridge.dispatch(dict(action="submit", value="一条测试消息"))
         assert calls == ["一条测试消息"]
         v.receive("task.plan", dict(task_id="t", goal="test", code="123", permission="需要确认"))
@@ -91,6 +92,9 @@ def scripted_panel(tmp_path, monkeypatch, gestures):
     folder = tmp_path / "windows/liquid"
     (folder / "out").mkdir(parents=True)
     (tmp_path / "preview").mkdir()
+    attachment = tmp_path / "预算.txt"
+    attachment.write_text("测试预算", "utf8")
+    monkeypatch.setattr("tkinter.filedialog.askopenfilenames", lambda **kw: (str(attachment),))
     for f in liquid_panel.HOST.parent.iterdir():
         if f.suffix in (".dll", ".exe"):
             shutil.copy(f,folder / "out")
@@ -108,6 +112,18 @@ def test_webview2_roundtrip(tmp_path, monkeypatch, tk_host):
     ;(()=>{
       let phase=0
       chrome.webview.addEventListener('message',({data})=>{
+        if(phase===-1 && data.files?.length===1){
+          if(!$('.attachments button').textContent.includes('预算.txt'))throw Error('attachment')
+          $('.attachments button').click()
+          phase=-2
+          return
+        }
+        if(phase===-2 && data.files?.length===0){
+          phase=1
+          $('#ideas button').click()
+          $('#send').click()
+          return
+        }
         if(!data.state)return
         if(phase===0){
           phase++
@@ -124,8 +140,8 @@ def test_webview2_roundtrip(tmp_path, monkeypatch, tk_host):
           tab(0)
           $('#mode').click()
           all('dialog .row')[3].click()
-          $('#ideas button').click()
-          $('#send').click()
+          phase=-1
+          $('#attach').click()
         }else if(phase===1 && data.state.turns[0]?.result){
           phase++
           $('#msg').value='draft'

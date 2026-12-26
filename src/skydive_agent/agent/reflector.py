@@ -268,21 +268,14 @@ class PostActionReflector:
         try:
             decision = parse_reflection_json(res.content)
         except Exception as exc:
-            if not res.content.strip() and res.reasoning_content:
-                decision = ReflectionDecision(
-                    task_completed=False,
-                    should_continue=True,
-                    next_action_plan="Inspect the latest live screenshot directly and execute the immediate next action now.",
-                )
-            else:
-                decision = ReflectionDecision(
-                    task_completed=False,
-                    should_continue=False,
-                    next_action_plan=f"invalid reflection JSON: {exc}",
-                )
+            decision = ReflectionDecision(
+                task_completed=False, should_continue=False,
+                next_action_plan=f"invalid reflection JSON: {type(exc).__name__}",
+            )
 
         # Append the reflection JSON reply verbatim so the next fast-action call reuses 100% of this KV cache!
-        reply_to_store = res.content.strip() or decision.model_dump_json()
+        reply_to_store = (decision.model_dump_json() if decision.next_action_plan.startswith("invalid reflection JSON:")
+                          else res.content.strip() or decision.model_dump_json())
         memory.append_assistant(reply_to_store, tag=f"{tag_prefix}_reply")
 
         return ReflectionReport(

@@ -12,6 +12,8 @@ class LocalWindowsCommand(ActionCommand):
 
     @property
     def display_name(self) -> str:
+        if self.verb == "hotkey":
+            return "打开系统截图工具"
         if self.verb == "close_current_tab":
             return "关闭当前浏览器标签页"
         if self.verb == "press":
@@ -101,6 +103,8 @@ def match_windows_command(text: str) -> LocalWindowsCommand | None:
     instruction = _instruction(text)
     if tab_close_intent(text) == "close_current_tab":
         return LocalWindowsCommand("close_current_tab", {}, "close_current_tab")
+    if instruction in {"截图", "截屏", "截个图", "打开截图工具", "打开系统截图工具", "截一下图"}:
+        return LocalWindowsCommand("hotkey", {"keys": ["win", "shift", "s"]}, "hotkey win+shift+s")
     if key := _MEDIA.get(instruction):
         return LocalWindowsCommand("press", {"keys": [key]}, f"press {key}")
     launch = _LAUNCH.match(instruction)

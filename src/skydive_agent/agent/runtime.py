@@ -39,6 +39,7 @@ from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, FastActionHTTPError, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .prompts import build_system_prompt
+from .planner import desktop_guidance, visible_steps
 from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
@@ -796,6 +797,27 @@ class SkyDiveRuntime:
             self._state = "idle"
             self._current_goal = None
 
+    async def _analyze_files(self, goal, messages):
+        """Read-only turn. Do not parse the answer as executable commands."""
+        try:
+            await self._emit("task.started", goal=goal, source="attachment")
+            try:
+                chunks = [chunk async for chunk in self.llm.stream_fast_action(messages)]
+                text = "".join(chunks).strip()
+                if not text:
+                    raise ValueError("empty response")
+            except Exception:
+                await self._emit("task.completed", status="error", goal=goal, total_steps=0,
+                                 detail="附件分析失败，请检查连接、上下文长度及模型是否支持图片。")
+                return {"status": "error"}
+            await self._emit("skill.result", text=text, notes=[])
+            await self._emit("task.completed", status="completed", goal=goal, total_steps=0)
+            return {"status": "completed"}
+        finally:
+            self._state = "idle"
+            self._current_goal = None
+            self.last_action_finished_at = time.monotonic()
+
     async def submit_text(
         self,
         text: str,
@@ -803,6 +825,7 @@ class SkyDiveRuntime:
         source: str = "text",
         wait: bool = True,
         skill=None,
+        attachments=None,
         prepared_voice: dict[str, ActionResult] | None = None,
     ) -> dict[str, Any]:
         goal = text.strip()
@@ -834,7 +857,9 @@ class SkyDiveRuntime:
         prepared = batch.get(local.raw) if source == "voice" and local else None
         if batch is self._voice_prepared:
             self.begin_voice_utterance()
-        if skill is not None:
+        if attachments is not None:
+            worker = self._analyze_files(goal, attachments)
+        elif skill is not None:
             worker = self._run_skill(goal, source, skill)
         elif local:
             worker = self._run_local_command(goal, source, local, prepared)
@@ -1117,7 +1142,14 @@ class SkyDiveRuntime:
     async def _foreground_goal(self, goal, source):
         # Initial frame capture and model discovery precede the main execution loop.
         try:
-            return await self._run_goal(goal, source=source)
+            from contextlib import AsyncExitStack
+            from .browser import Browser
+            async with AsyncExitStack() as stack:
+                self._task_browser = Browser(stack, self.history.session_dir / "evidence")
+                try:
+                    return await self._run_goal(goal, source=source)
+                finally:
+                    self._task_browser = None
         except Exception as exc:
             self._state = "idle"
             self._current_goal = None
@@ -1447,6 +1479,11 @@ class SkyDiveRuntime:
                     )
                     recalled_history = ""
 
+                visible = self._resolved_target() == "windows" and visible_steps(goal)
+                if self._resolved_target() == "windows":
+                    hints = desktop_guidance(goal)
+                    if hints:
+                        fast_user_text += "\n" + hints
                 if plan:
                     fast_user_text += ("\nPersistent task plan and collected data. Latest amendments override conflicts. "
                                        "Verify prior findings. Use valid results, never repeat completed effects. "
@@ -1590,6 +1627,9 @@ class SkyDiveRuntime:
                         await self._emit("action.result", step=step, **res.to_dict())
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
+                        if visible and cmd.verb not in ("say", "noop", *_OVERLAY_VERBS):
+                            # The rest of this stream was planned against the pre-action frame.
+                            return
 
                 worker = asyncio.create_task(executor_worker())
                 try:
@@ -1643,6 +1683,8 @@ class SkyDiveRuntime:
                 ttft_ms = 0.0 if instant_clear and step == 1 else self.llm.last_ttft_ms
                 self.memory.record_usage(fast_usage)
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
+                if visible:
+                    raw_action_text = "\n".join(r.command.raw for r in step_results) or "noop"
                 self.history.log_actions(
                     step, raw_action_text, step_results, ttft_ms=ttft_ms,
                     first_action_ms=first_action_ms, elapsed_ms=(time.perf_counter() - step_started) * 1000,
@@ -1731,6 +1773,11 @@ class SkyDiveRuntime:
                             f"after_step_{step}",
                             fresh_after=time.time(),
                         )
+                if (visible and had_gui_action and not is_pure_wait and not self.cfg.agent.dry_run
+                        and (not post_frame_fresh or post_frame is None)):
+                    stop_detail = "无法确认操作后的新画面，已暂停以避免重复点击。请检查屏幕捕获权限或窗口状态。"
+                    final_status = "paused"
+                    break
                 if had_gui_action and not is_pure_wait and not post_frame_fresh:
                     post_action_stale_note = (
                         "IMPORTANT: the post-action screenshot above could NOT be confirmed as fresh "
@@ -1971,8 +2018,7 @@ class SkyDiveRuntime:
                         history_bounds=self.history.time_bounds() if archive else None,
                         session_index=self.history.session_index() if archive else None,
                     )
-                    if (policy and policy.mode.correction != "basic"
-                            and report.decision.next_action_plan.startswith("invalid reflection JSON:")):
+                    if report.decision.next_action_plan.startswith("invalid reflection JSON:"):
                         # Retry only the judgement, never the desktop action.
                         if plan:
                             await plan.show(self, "复盘格式异常，正在重新核验")
@@ -1980,7 +2026,9 @@ class SkyDiveRuntime:
                             goal=goal, step=step, action_results=burst_action_results,
                             memory=self.memory, post_action_frame=post_frame,
                             history_path=str(self.history.history_path),
-                            loop_note="Return only valid JSON with task_completed, should_continue, next_action_plan. "
+                            loop_note='Your last reply failed validation. Only output a JSON object like '
+                                      '{"task_completed":false,"should_continue":false,"next_action_plan":"missing evidence"}. '
+                                      "Verify the goal from evidence. If uncertain, explain the missing evidence in Chinese. "
                                       "Do not repeat any executed actions.", frame_warning=post_action_stale_note)
                     burst_action_results = []
                     burst_steps = 0
@@ -2006,6 +2054,9 @@ class SkyDiveRuntime:
                     max_tool_rounds = max(1, int(self.cfg.agent.slow_max_tool_rounds))
                     while decision.should_continue and tool_rounds < max_tool_rounds:
                         recall_req = parse_recall_directive(decision.next_action_plan)
+                        if visible_steps(goal) and parse_bash_directive(decision.next_action_plan):
+                            decision.next_action_plan = "继续使用可见桌面操作，先检查当前窗口，不运行后台命令。"
+                            break
                         if recall_req and not archive:
                             decision.next_action_plan = "Use current evidence only. Ask for clarification if needed."
                             break
@@ -2121,6 +2172,10 @@ class SkyDiveRuntime:
                                 think_captured_frames.append(saved_end)
                 post_think_frames = think_captured_frames
 
+                if plan and decision.task_completed and (issue := plan.failed_check()):
+                    decision = ReflectionDecision(task_completed=False, should_continue=False,
+                                                  next_action_plan="交付核验未通过，修正并用原条件重新核验。" + issue)
+                    self._last_reflection = decision
                 ctx_stats = self.memory.stats()
                 await self._emit(
                     "reflection.json",

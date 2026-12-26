@@ -27,7 +27,7 @@ def transcript(rows):
 def snapshot(v):
     # Only the current on-screen voice prompt is shared, never stored provider keys.
     plan = {k: v.plan[k] for k in ("task_id", "goal", "steps", "updates", "status", "completed",
-                                   "permission") if k in v.plan}
+                                   "permission", "acceptance", "screenshots") if k in v.plan}
     code = v.plan.get("code") or ""
     plan["pending"] = bool(code)
     if v.chat.active and len(code) == 3 and code.isdecimal():
@@ -51,6 +51,8 @@ def snapshot(v):
 class LiquidPanel:
     def __init__(self, view):
         self.view = view
+        self.files = []
+        self.reading_files = False
         self.inbox = queue.SimpleQueue()
         self.outbox = queue.SimpleQueue()
         self.started = time.monotonic()
@@ -109,7 +111,11 @@ class LiquidPanel:
         try:
             while not self.inbox.empty():
                 msg = self.inbox.get()
-                if msg == "painted":
+                if isinstance(msg, tuple) and msg[0] == "attachments":
+                    self.reading_files = False
+                    self.files = msg[1]
+                    self.send(files=[f["name"] for f in self.files], reading=False, message=msg[2])
+                elif msg == "painted":
                     self.ready = True
                 elif self.ready and isinstance(msg, dict):
                     self.dispatch(msg)
@@ -148,10 +154,39 @@ class LiquidPanel:
             v.root.deiconify()
             v.root.lift()
 
+    def select_files(self):
+        from tkinter import filedialog
+        from skydive_agent.attachments import document, messages
+        paths = filedialog.askopenfilenames(title="选择附件（点击发送后交给当前模型分析）",
+            filetypes=[("图片、文档和表格", "*.png *.jpg *.jpeg *.webp *.pdf *.docx *.xlsx *.txt *.md *.csv")])
+        if not paths:
+            return
+        if len(self.files) + len(paths) > 5:
+            self.send(message="每次最多 5 个附件")
+            return
+        self.reading_files = True
+        self.send(reading=True)
+        existing = list(self.files)
+
+        def parse():
+            try:
+                items = existing + [document(path) for path in paths]
+                messages("", items)
+                self.inbox.put(("attachments", items, ""))
+            except Exception as exc:
+                self.inbox.put(("attachments", existing, str(exc) if type(exc) is ValueError
+                                else "无法解析附件，请检查格式、加密状态和文件权限。"))
+        threading.Thread(target=parse, daemon=True).start()
+
     def dispatch(self, event):
         v = self.view
         a, val = event.get("action"), event.get("value")
-        if a == "fold":
+        if a == "attach" and not self.reading_files:
+            self.select_files()
+        elif a == "removeFile" and not self.reading_files and type(val) is int and 0 <= val < len(self.files):
+            self.files.pop(val)
+            self.send(files=[f["name"] for f in self.files])
+        elif a == "fold":
             v.usage_visible = False
             if isinstance(val, str):
                 v.web_draft = val[:16000]
@@ -159,13 +194,26 @@ class LiquidPanel:
         elif a == "tab" and val in TABS:
             v.tab = val
         elif a == "submit" and isinstance(val, str) and val.strip():
+            if self.reading_files:
+                return
+            if self.files:
+                if v.chat.active or not v.ready or not v.task_control or not v.task_control(
+                        "input.attachments", {"text": val, "files": self.files}):
+                    self.send(message="请在服务已连接且任务空闲时发送附件")
+                    return
+                self.files = []
+                v.web_draft = ""
+                self.send(files=[], submitted=True)
+                return
             v.tab = "对话"
             v.entry_text.set(val)
             v.submit()
             if not v.entry_text.get():
                 v.web_draft = ""
             self.send(submitted=not v.entry_text.get())
-        elif a == "reset" and not v.chat.active:
+        elif a == "reset" and not v.chat.active and not self.reading_files:
+            self.files = []
+            self.send(files=[])
             v.new_view()
         elif a == "voice" and not v.voice_setup:
             if v.live or v.standby:

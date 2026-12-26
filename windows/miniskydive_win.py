@@ -1450,7 +1450,7 @@ class MiniSkydiveWindowsClient:
                 if changed and not self.live_on and not getattr(self.panel, "voice_setup", None):
                     self._mute_mic(standby=self.wake_word)
             elif self.panel and kind in ("connected", "say.preview", "task.shelf", "task.plan", "task.voice_update", "task.updated", "task.outcome", "error", "action", "hearing",
-                                         "pet_action", "pet_action_end",
+                                         "pet_action", "pet_action_end", "pet.transcript",
                                          "saved", "config", "level", "update_result", "update_progress", "update_download"):
                 previous = self.panel.new_version
                 self.panel.receive(kind, payload)
@@ -1514,7 +1514,7 @@ class MiniSkydiveWindowsClient:
             self.root.after(40, self._ui_tick)
 
     def _voice_event(self, kind: str, data: dict[str, Any]) -> None:
-        # Only task.updated supplies the confirmed prompt. Never enqueue partial speech.
+        # Partial speech belongs only to the transient pet overlay, never to the task queue.
         if data.get("who", data.get("role", "user")) != "user":
             return
         # Count detected user speech and non-empty transcripts, never raw audio,
@@ -1529,6 +1529,8 @@ class MiniSkydiveWindowsClient:
             active = not data.get("final", False)
         if self.panel:
             self.ui_queue.put(("hearing", active))
+            if kind == "live.transcript" and getattr(self.panel, "native", None):
+                self.ui_queue.put(("pet.transcript", ((data.get("text") or "").strip(), not active)))
             if kind == "live.transcript" and not active and not (data.get("text") or "").strip():
                 self.ui_queue.put(("error", "audio"))
         elif self.live_on:

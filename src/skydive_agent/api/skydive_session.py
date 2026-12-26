@@ -1655,6 +1655,14 @@ class SkydiveAppSession(TaskControl):
                 await self.publish_tasks()
             return
 
+        if etype == "task.pause":
+            paused = d.get("paused")
+            if (self._skills_allowed() and self._active_task_id and self._active_task_id == d.get("task_id")
+                    and type(paused) is bool and (paused or not (self.runtime.vad.in_speech or self._asr_in_flight))):
+                self.runtime.set_voice_pause(paused)
+                await self.set_label("Paused" if paused else "Working", detail="Task paused" if paused else "Working")
+            return
+
         if etype in ("task.resume", "task.discard", "task.queue", "task.checkpoint"):
             shelf = self.runtime.shelf
             if not shelf or not self._skills_allowed():

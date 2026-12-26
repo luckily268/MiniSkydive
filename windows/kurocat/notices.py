@@ -9,7 +9,7 @@ metadata = json.loads(subprocess.check_output([
 ]))
 with Path("THIRD_PARTY.txt").open("w", encoding="utf-8") as out:
     print("KuroCat 5.2.7 https://github.com/qianyiai/KuroCat/tree/2b1081afbb634d9a63bded53bd89a6b95b892764",
-          "MiniSkydive uses the 3D cat engine with a custom entry, silent audio and no optional imports.",
+          "MiniSkydive uses the 3D cat and native 2D DaFeiYu engines with a custom entry and silent audio.",
           "See KUROCAT_LICENSE.txt and THREE_LICENSE.txt. Rust dependency inventory follows.", sep="\n", file=out)
     for pkg in metadata["packages"]:
         if not pkg["source"]:

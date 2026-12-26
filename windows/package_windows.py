@@ -75,7 +75,6 @@ def build(uv: Path, models: Path) -> None:
             elif name.startswith("plugin/") or name.endswith(".py"):
                 copy(ROOT / name, pkg / name)
         for name in ("pyproject.toml", "config.toml", "LICENSE", "README.md", "docs/windows.zh-CN.md",
-                     "docs/windows-capabilities.zh-CN.md",
                      "windows/launch_windows.py", "windows/start_windows.bat", "windows/miniskydive_win.py",
                      "preview/liquid.html", "windows/liquid_panel.py", "windows/liquid/desktop.css",
                      "windows/liquid/desktop.js", "windows/preview.bat", "windows/companion.py", "windows/light_art.py", "windows/layered.py",

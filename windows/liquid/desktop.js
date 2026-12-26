@@ -314,7 +314,16 @@
    }
  }
  bridge.addEventListener('message',({data})=>{
-   if(first&&data.draft)message.value=data.draft
+   if(data.fold)return post('fold',message.value)
+   if(data.park){
+     if(pop.open)pop.close()
+     $('#detail').replaceChildren()
+     pop.replaceChildren()
+     extra.value=pending=''
+     first=true
+     return
+   }
+   if(first)message.value=data.draft||''
    if(data.state)update(data.state,data.route)
    if(data.history)history(data.history)
    if(data.message)notify(data.message)

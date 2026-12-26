@@ -157,6 +157,7 @@ def translate_command_to_skydive(
     display_id: int = 0,
     coord_space: str = "normalized",
     model_frame: ScreenFrame | None = None,
+    normalized_pointer_offset: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Translate an ActionCommand into MiniSkydive Swift CommandParser grammar.
 
@@ -174,7 +175,8 @@ def translate_command_to_skydive(
             sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
             sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
             return max(0, min(w - 1, int(round(sx)))), max(0, min(h - 1, int(round(sy))))
-        return _pixel(float(nx), w, coord_space), _pixel(float(ny), h, coord_space)
+        dx, dy = (0, 0) if verb in _OVERLAY_VERBS else normalized_pointer_offset
+        return _pixel(float(nx) + dx, w, coord_space), _pixel(float(ny) + dy, h, coord_space)
 
     if verb in _OVERLAY_VERBS:
         parts = [verb]
@@ -450,12 +452,16 @@ class _SkydiveWireExecutor:
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
+        agent = self._session.runtime.cfg.agent
+        offset = (0, 0)
+        if target_kind == "windows" and agent.coord_space == "normalized":
+            offset = (agent.normalized_pointer_offset_x, agent.normalized_pointer_offset_y)
         wire_line, target = translate_command_to_skydive(
             cmd,
             use_frame,
             display_id=self._session.display_id,
             coord_space=self._session.runtime.cfg.agent.coord_space,
-            model_frame=frame,
+            model_frame=frame, normalized_pointer_offset=offset,
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
@@ -1113,7 +1119,7 @@ class SkydiveAppSession(TaskControl):
             return
         local = self.runtime.local_command(goal, source)
         skill = self._match_skill(goal) if source in ("text", "voice") and not local else None
-        from ..agent.planner import Plan, complex_request
+        from ..agent.planner import Plan, complex_request, control_request
         from ..agent.policy import TaskPolicy
         eligible = source in ("text", "voice") and self._skills_allowed()
         from ..skill_install import Package, requested
@@ -1122,6 +1128,10 @@ class SkydiveAppSession(TaskControl):
             skill = None
             goal = "调用技能 " + goal
         complex_task = complex_request(goal) if not skill else bool(re.search(r"然后|接着|再把|并将|再用", goal))
+        if eligible and not (local or skill or complex_task) and control_request(goal):
+            from ..windows_skills import bundled
+            reader = self._match_skill("查看控件")
+            complex_task = isinstance(reader, tuple) and reader[0].folder == bundled() / "uia"
         policy = TaskPolicy(self.reasoning_mode, goal, complex_task) if self.reasoning_mode and eligible else None
         planned = (not local and eligible and "task_plan_v1" in self.client_capabilities
                    and (policy.plan if policy else complex_task) and (not skill or complex_task))
@@ -1207,7 +1217,8 @@ class SkydiveAppSession(TaskControl):
             self.runtime.plan.direct = True
         if isinstance(skill, tuple) and "task_plan_v1" in self.client_capabilities:
             from ..windows_skills import bundled
-            if skill[0].folder.parent != bundled() or (skill[0].folder == bundled() / "hands" and skill[1] != "停止"):
+            if (skill[0].folder.parent != bundled() or skill[0].folder == bundled() / "uia"
+                    or (skill[0].folder == bundled() / "hands" and skill[1] != "停止")):
                 self.runtime.plan = Plan(goal)
                 self.runtime.plan.direct = True
         rec = {"task_id": tid, "title": goal, "state": "active", "notes": []}

@@ -112,6 +112,9 @@ def test_webview2_roundtrip(tmp_path, monkeypatch):
           phase++
           $('#msg').value='draft'
           $('#fold').click()
+        }else if(phase===2 && data.route){
+          phase++
+          if($('#msg').value==='draft' && !$('#detail input'))setTimeout(()=>$('#fold').click(),400)
         }
       })
     })()
@@ -125,18 +128,37 @@ def test_webview2_roundtrip(tmp_path, monkeypatch):
         v = demo.view
         v.chat.sound = False
         root.update()
-        v.canvas.event_generate("<Button-3>", x=v.p(28), y=v.p(28))
-        host = v.liquid
-        assert host
-        deadline=time.monotonic()+18
-        while not host.closed and time.monotonic()<deadline:
+        deadline = time.monotonic() + 12
+        while not (v.cached_panel and v.cached_panel.loaded) and time.monotonic() < deadline:
             root.update()
             time.sleep(.01)
-        assert host.ready and host.closed
+        cached = v.cached_panel
+        assert cached and not v.liquid and not v.tab
+        v.canvas.event_generate("<Button-3>", x=v.p(28), y=v.p(28))
+        host = v.liquid
+        assert host is cached
+        deadline=time.monotonic()+18
+        while v.liquid and time.monotonic()<deadline:
+            root.update()
+            time.sleep(.01)
+        assert host.loaded and not host.closed and v.cached_panel is host
         assert not v.tab and v.web_draft=="draft"
         assert v.reasoning_mode=="deep" and v.vars["model"].get()=="demo-custom"
         assert v.chat.turns[-1].prompt=="框选翻译第一段"
         assert v.chat.turns[-1].result=="已完成"
+        start = time.monotonic()
+        v.open_panel()
+        while not host.ready and time.monotonic()-start < 4:
+            root.update()
+            time.sleep(.005)
+        assert host.ready and v.liquid is host
+        print("Warm reopen (ms)", round((time.monotonic()-start)*1000))
+        deadline = time.monotonic() + 3
+        while v.liquid and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.005)
+        assert v.cached_panel is host and v.web_draft == "draft"
+        host.close()
         assert host.process.wait(5)==0
     finally:
         root.destroy()

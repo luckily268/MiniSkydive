@@ -7,7 +7,7 @@ html,body{background:transparent;overflow:hidden}
  linear-gradient(150deg,#34576666,#102e4422 58%,#1b485544),rgb(6 33 50 / var(--glass,72%));
  animation:none;visibility:hidden}
 #panel.ready{visibility:visible}
-#panel.ready:not(.still){animation:surface-in .24s ease-out}
+#panel.ready:not(.still){animation:surface-in .12s ease-out}
 @keyframes surface-in{from{opacity:.68;transform:scale(.985) translateY(4px)}}
 #panel.still *,#panel.still nav:before{animation:none;transition:none}
 @media(prefers-reduced-motion:reduce){#panel.ready:not(.still),nav:before{animation:none;transition:none}}

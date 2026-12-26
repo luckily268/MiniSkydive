@@ -11,7 +11,7 @@ _BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe"
 _CLOSE = re.compile(r"(?:关闭(?:此|当前)?(?:标签页?|选项卡)?|close(?: (?:this )?tab)?)(?:\s*\(ctrl\+w\))?", re.I)
 
 
-def foreground_target():
+def foreground_target(*, browser_only=True):
     """Resolve only the foreground app or the visible window behind our panel."""
     import psutil
     user = ctypes.WinDLL("user32", use_last_error=True)
@@ -28,19 +28,29 @@ def foreground_target():
         if user.IsWindowVisible(h) and not user.IsIconic(h) and title.value:
             pid = wintypes.DWORD()
             user.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            if title.value in ("MiniSkydive", "MiniSkydive Voice", "MiniSkydive Pet"):
-                hwnd = user.GetWindow(h, 2)
-                continue
             try:
                 proc = psutil.Process(pid.value)
                 name, created = proc.name().lower(), proc.create_time()
             except (psutil.Error, OSError):
                 return None
-            if name in _BROWSERS:
+            if is_companion(name, title.value):
+                hwnd = user.GetWindow(h, 2)
+                continue
+            if not browser_only or name in _BROWSERS:
                 return hwnd, pid.value, created, title.value
             return None
         hwnd = user.GetWindow(h, 2)  # GW_HWNDNEXT
     return None
+
+
+def is_companion(name, title):
+    if name == "liquidpanel.exe":
+        return title == "MiniSkydive Liquid"
+    if name == "miniskydivekuro.exe":
+        return title == "MiniSkydive Pet"
+    return name in {"python.exe", "pythonw.exe", "miniskydive.exe"} and title in {
+        "MiniSkydive", "MiniSkydive Voice", "MiniSkydive Pet", "MiniSkydive Preview",
+    }
 
 
 def descendants(root, depth=12):

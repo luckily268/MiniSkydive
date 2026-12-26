@@ -208,7 +208,7 @@ def test_skill_page_and_annotation(tk_host, monkeypatch, tmp_path):
         view.layout("设置")
         view.choose("page", "技能")
         assert {s.manifest.id for s in view.skills} == {
-            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick"
+            "reader", "word-count", "ocr", "hands", "annotate", "clipboard", "multiclick", "uia"
         } and not view.skill_errors
         def get(name):
             return next(s for s in view.skills if s.manifest.id == name)
@@ -437,7 +437,7 @@ def test_pet_notice_pause_resume_and_stop(tk_host):
     try:
         demo = Preview(root)
         view = demo.view
-        view.native = SimpleNamespace(ready=True, rect=(5, 5, 305, 305))
+        view.native = SimpleNamespace(ready=True, rect=(5, 5, 305, 305), close=lambda: None)
         view.chat.sound = False
         view.receive("task.updated", {"title": "Preview", "state": "active", "task_id": "1"})
         demo.animate("type", 1)
